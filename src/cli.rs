@@ -1,7 +1,7 @@
 //! Command line entry. See `openspec/changes/project-scaffold-and-tdd-harness`
 //! capability `cli-interface`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audio::{write_sample_dir, AudioEngine};
@@ -16,7 +16,7 @@ use crate::settings::{default_settings_path, Settings};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// One-line usage text.
-pub const USAGE: &str = "usage: kokeyboard <run|watch|play|current|map|explain-filter|settings|plist|gen-samples> [options]";
+pub const USAGE: &str = "usage: kokeyboard <run|watch|play|current|map|explain-filter|settings|plist|gen-samples|install|uninstall> [options]";
 
 /// Exit code for success.
 pub const EXIT_OK: i32 = 0;
@@ -28,7 +28,7 @@ pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_UNAVAILABLE: i32 = 3;
 
 /// Subcommands and their help text.
-const SUBCOMMANDS: [(&str, &str); 9] = [
+const SUBCOMMANDS: [(&str, &str); 11] = [
     ("run", "run the menu bar app (default)"),
     (
         "watch",
@@ -41,6 +41,14 @@ const SUBCOMMANDS: [(&str, &str); 9] = [
     ("settings", "show or change mute and volume"),
     ("plist", "print the LaunchAgent plist"),
     ("gen-samples", "write the sample WAV files to a directory"),
+    (
+        "install",
+        "install the LaunchAgent and binary from this executable",
+    ),
+    (
+        "uninstall",
+        "remove the LaunchAgent, binary, settings, and log",
+    ),
 ];
 
 /// Result of one command line call: exit code plus what to print where.
@@ -63,6 +71,14 @@ impl Outcome {
     fn error(stderr: String) -> Self {
         Outcome {
             code: EXIT_USAGE,
+            stdout: String::new(),
+            stderr,
+        }
+    }
+
+    fn failure(stderr: String) -> Self {
+        Outcome {
+            code: EXIT_FAILURE,
             stdout: String::new(),
             stderr,
         }
@@ -604,6 +620,81 @@ fn run_plist(args: &[String]) -> Outcome {
 
 /// Run the CLI with the given arguments (without the program name).
 pub fn run(args: &[String]) -> Outcome {
+    run_with(args, &RealEnvironment)
+}
+
+/// System inputs the install and uninstall handlers need. Tests inject a fake.
+trait Environment {
+    fn home(&self) -> PathBuf;
+    fn current_exe(&self) -> Result<PathBuf, String>;
+    fn runner(&self) -> &dyn install::Runner;
+}
+
+static SYSTEM_RUNNER: install::SystemRunner = install::SystemRunner;
+
+struct RealEnvironment;
+
+impl Environment for RealEnvironment {
+    fn home(&self) -> PathBuf {
+        resolve_home(
+            std::env::var("KOKEYBOARD_HOME").ok(),
+            std::env::var("HOME").ok(),
+        )
+    }
+
+    fn current_exe(&self) -> Result<PathBuf, String> {
+        std::env::current_exe().map_err(|e| e.to_string())
+    }
+
+    fn runner(&self) -> &dyn install::Runner {
+        &SYSTEM_RUNNER
+    }
+}
+
+/// `KOKEYBOARD_HOME` wins over `$HOME`, matching scripts/install.sh.
+fn resolve_home(override_home: Option<String>, home: Option<String>) -> PathBuf {
+    if let Some(dir) = override_home.filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    match home.filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from("."),
+    }
+}
+
+fn run_install_with(args: &[String], env: &dyn Environment) -> Outcome {
+    if let Some(extra) = args.first() {
+        return Outcome::error(format!(
+            "kokeyboard: install: unexpected argument '{extra}'\n"
+        ));
+    }
+    let exe = match env.current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            return Outcome::failure(format!(
+                "kokeyboard: install: current executable: {error}\n"
+            ))
+        }
+    };
+    match install::install(env.home(), &exe, env.runner()) {
+        Ok(stdout) => Outcome::ok(stdout),
+        Err(message) => Outcome::failure(format!("kokeyboard: install: {message}\n")),
+    }
+}
+
+fn run_uninstall_with(args: &[String], env: &dyn Environment) -> Outcome {
+    if let Some(extra) = args.first() {
+        return Outcome::error(format!(
+            "kokeyboard: uninstall: unexpected argument '{extra}'\n"
+        ));
+    }
+    match install::uninstall(env.home(), env.runner()) {
+        Ok(stdout) => Outcome::ok(stdout),
+        Err(message) => Outcome::failure(format!("kokeyboard: uninstall: {message}\n")),
+    }
+}
+
+fn run_with(args: &[String], env: &dyn Environment) -> Outcome {
     let Some(first) = args.first() else {
         let code = crate::menubar::run_app();
         return Outcome {
@@ -622,6 +713,8 @@ pub fn run(args: &[String]) -> Outcome {
         "gen-samples" => run_gen_samples(&args[1..]),
         "settings" => run_settings(&args[1..]),
         "plist" => run_plist(&args[1..]),
+        "install" | "--install" => run_install_with(&args[1..], env),
+        "uninstall" | "--uninstall" => run_uninstall_with(&args[1..], env),
         "run" => {
             let code = crate::menubar::run_app();
             Outcome {
@@ -712,6 +805,8 @@ mod tests {
             "settings",
             "plist",
             "gen-samples",
+            "install",
+            "uninstall",
         ] {
             assert!(out.stdout.contains(name), "help is missing {name}");
         }
@@ -1203,5 +1298,190 @@ mod tests {
         assert_eq!(out.code, 0);
         assert_eq!(out.stderr, "");
         assert!(!out.stdout.is_empty());
+    }
+
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    struct FakeRunner {
+        calls: RefCell<Vec<String>>,
+        fail_on: Option<&'static str>,
+    }
+
+    impl install::Runner for FakeRunner {
+        fn run(&self, program: &str, args: &[&str]) -> Result<(), String> {
+            let line = format!("{program} {}", args.join(" "));
+            self.calls.borrow_mut().push(line.clone());
+            if let Some(needle) = self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("{program} failed"));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    struct FakeEnv {
+        home: PathBuf,
+        exe: PathBuf,
+        runner: FakeRunner,
+    }
+
+    impl Environment for FakeEnv {
+        fn home(&self) -> PathBuf {
+            self.home.clone()
+        }
+
+        fn current_exe(&self) -> Result<PathBuf, String> {
+            Ok(self.exe.clone())
+        }
+
+        fn runner(&self) -> &dyn install::Runner {
+            &self.runner
+        }
+    }
+
+    impl FakeEnv {
+        fn new(tag: &str, fail_on: Option<&'static str>) -> (Self, PathBuf) {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let home = std::env::temp_dir().join(format!(
+                "kokeyboard-cli-install-{tag}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&home).unwrap();
+            let exe = home.join("source-kokeyboard");
+            std::fs::write(&exe, b"fake binary").unwrap();
+            let env = FakeEnv {
+                home: home.clone(),
+                exe,
+                runner: FakeRunner {
+                    calls: RefCell::new(Vec::new()),
+                    fail_on,
+                },
+            };
+            (env, home)
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.runner.calls.borrow().clone()
+        }
+    }
+
+    #[test]
+    fn install_by_subcommand_and_flag_both_run_the_flow() {
+        for form in ["install", "--install"] {
+            let (env, home) = FakeEnv::new("ok", None);
+            let out = run_with(&args(&[form]), &env);
+            assert_eq!(out.code, 0, "{form}: stderr {:?}", out.stderr);
+            assert_eq!(out.stderr, "");
+            assert!(out.stdout.contains("PASS build"));
+            assert!(out.stdout.contains("PASS bootstrap agent"));
+            assert!(install::binary_path(&home).exists());
+            assert!(install::plist_path(&home).exists());
+            let calls = env.calls();
+            assert!(
+                calls.iter().any(|c| c.contains("bootstrap")),
+                "{form}: {calls:?}"
+            );
+            assert!(
+                calls.iter().any(|c| c.starts_with("open ")),
+                "{form}: {calls:?}"
+            );
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn uninstall_by_subcommand_and_flag_both_run_the_flow() {
+        for form in ["uninstall", "--uninstall"] {
+            let (env, home) = FakeEnv::new("un", None);
+            let installed = run_with(&args(&["install"]), &env);
+            assert_eq!(installed.code, 0);
+            let out = run_with(&args(&[form]), &env);
+            assert_eq!(out.code, 0, "{form}: stderr {:?}", out.stderr);
+            assert_eq!(out.stderr, "");
+            assert!(out.stdout.contains("PASS bootout agent"));
+            assert!(out.stdout.contains("PASS remove log"));
+            assert!(out.stdout.contains("Input Monitoring entry"));
+            assert!(!install::binary_path(&home).exists());
+            assert!(!install::plist_path(&home).exists());
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn install_and_uninstall_reject_extra_arguments() {
+        for form in ["install", "--install", "uninstall", "--uninstall"] {
+            let (env, home) = FakeEnv::new("extra", None);
+            let out = run_with(&args(&[form, "extra"]), &env);
+            assert_usage_error(&out, "extra");
+            assert!(env.calls().is_empty(), "{form} ran commands");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn install_failure_exits_one_with_no_stdout() {
+        for form in ["install", "--install"] {
+            let (env, home) = FakeEnv::new("fail", Some("bootstrap"));
+            let out = run_with(&args(&[form]), &env);
+            assert_eq!(out.code, 1);
+            assert_eq!(out.stdout, "");
+            assert!(
+                out.stderr.starts_with("kokeyboard: install: "),
+                "{:?}",
+                out.stderr
+            );
+            assert_eq!(out.stderr.lines().count(), 1, "stderr was {:?}", out.stderr);
+            assert!(!env.calls().iter().any(|c| c.starts_with("open ")));
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn uninstall_failure_exits_one_with_no_stdout() {
+        let (env, home) = FakeEnv::new("unfail", None);
+        let installed = run_with(&args(&["install"]), &env);
+        assert_eq!(installed.code, 0);
+        // Make the plist a non-empty directory so removal fails.
+        let plist = install::plist_path(&home);
+        std::fs::remove_file(&plist).unwrap();
+        std::fs::create_dir_all(&plist).unwrap();
+        std::fs::write(plist.join("keep"), b"x").unwrap();
+        for form in ["uninstall", "--uninstall"] {
+            let out = run_with(&args(&[form]), &env);
+            assert_eq!(out.code, 1);
+            assert_eq!(out.stdout, "");
+            assert!(
+                out.stderr.starts_with("kokeyboard: uninstall: "),
+                "{:?}",
+                out.stderr
+            );
+            assert_eq!(out.stderr.lines().count(), 1, "stderr was {:?}", out.stderr);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn resolve_home_prefers_override_then_home() {
+        assert_eq!(
+            resolve_home(
+                Some("/tmp/override".to_string()),
+                Some("/Users/x".to_string())
+            ),
+            PathBuf::from("/tmp/override")
+        );
+        assert_eq!(
+            resolve_home(Some(String::new()), Some("/Users/x".to_string())),
+            PathBuf::from("/Users/x")
+        );
+        assert_eq!(
+            resolve_home(None, Some("/Users/x".to_string())),
+            PathBuf::from("/Users/x")
+        );
+        assert_eq!(resolve_home(None, None), PathBuf::from("."));
     }
 }

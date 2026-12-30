@@ -12,6 +12,8 @@ sound. The cue is heard without looking at the screen.
 
 ## Install
 
+From the source tree:
+
 ```sh
 make install
 ```
@@ -19,6 +21,20 @@ make install
 This builds the release binary, copies it to
 `~/Library/Application Support/KoKeyboard/kokeyboard`, writes the LaunchAgent plist,
 and starts the agent.
+
+With only the `kokeyboard` binary (no source tree or Rust toolchain):
+
+```sh
+kokeyboard --install    # or: kokeyboard install
+```
+
+This copies the running binary to
+`~/Library/Application Support/KoKeyboard/kokeyboard`, writes the LaunchAgent plist,
+loads the agent, opens the Input Monitoring settings pane, and prints one PASS line
+per step. The command exits non-zero on the first failed step. Run it again to
+reinstall: the old agent is booted out, the binary and plist are replaced, and the
+agent is loaded once. Set `KOKEYBOARD_HOME` to use a home directory other than the
+default.
 
 ## One-time Input Monitoring step
 
@@ -41,11 +57,19 @@ Click the menu bar icon to open the menu:
 
 ## Uninstall
 
+From the source tree:
+
 ```sh
 make uninstall
 ```
 
-This unloads the agent and removes the binary, plist, settings, and log. macOS keeps
+With only the binary:
+
+```sh
+kokeyboard --uninstall    # or: kokeyboard uninstall
+```
+
+Both unload the agent and remove the binary, plist, settings, and log. macOS keeps
 the Input Monitoring entry; remove it manually in System Settings if you want.
 
 ## Dev commands
