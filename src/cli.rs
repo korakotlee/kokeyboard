@@ -456,6 +456,24 @@ pub fn run(args: &[String]) -> Outcome {
         "map" => run_map(&args[1..]),
         "play" => run_play(&args[1..]),
         "gen-samples" => run_gen_samples(&args[1..]),
+        "watch" => {
+            let engine = match AudioEngine::start(0.5, false) {
+                Ok(engine) => engine,
+                Err(error) => {
+                    return Outcome {
+                        code: EXIT_UNAVAILABLE,
+                        stdout: String::new(),
+                        stderr: format!("kokeyboard: watch: audio output unavailable: {error}\n"),
+                    };
+                }
+            };
+            let code = crate::tap::run_watch(engine, Box::new(std::io::stdout()));
+            Outcome {
+                code,
+                stdout: String::new(),
+                stderr: String::new(),
+            }
+        }
         command if is_subcommand(command) => not_implemented(command),
         other => Outcome::error(format!(
             "kokeyboard: unknown command '{other}'\n{USAGE}\n"
@@ -524,10 +542,10 @@ mod tests {
 
     #[test]
     fn stubbed_subcommand_is_not_implemented() {
-        let out = run(&args(&["watch"]));
+        let out = run(&args(&["run"]));
         assert_eq!(out.code, 2);
         assert_eq!(out.stdout, "");
-        assert!(out.stderr.contains("watch"));
+        assert!(out.stderr.contains("run"));
         assert!(out.stderr.contains("not implemented yet"));
     }
 

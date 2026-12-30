@@ -31,8 +31,8 @@ An unrecognized command SHALL write the usage line to standard error and exit wi
 A known subcommand that is not yet implemented SHALL write one error line naming the subcommand to standard error and exit with code 2. It MUST NOT panic and MUST NOT write to standard output.
 
 #### Scenario: Stubbed subcommand
-- **WHEN** the user runs `kokeyboard watch`
-- **THEN** standard error names `watch` and says it is not implemented yet, standard output is empty, and the exit code is 2
+- **WHEN** the user runs `kokeyboard run`
+- **THEN** standard error names `run` and says it is not implemented yet, standard output is empty, and the exit code is 2
 
 ### Requirement: No arguments maps to the default run mode
 Running `kokeyboard` with no arguments SHALL behave the same as `kokeyboard run`. While `run` is not yet implemented, this prints the not-implemented error for `run` to standard error and exits with code 2.
