@@ -118,8 +118,10 @@ so it can be unit-tested with no event tap.
   | `com.apple.keylayout.Thai`, `com.apple.keylayout.Thai-Puthai` | Thai signature sound |
   | Anything else (Japanese, Emoji, ...) | Neutral click |
 
-  The mapping is a small table in the code (`input source ID prefix → sound set`), not a
-  user setting, per Q6. If the input source cannot be read, use the neutral click.
+  The mapping is a small table in the code (`input source ID → sound set`), not a user
+  setting, per Q6. An ID is matched exactly and case-sensitively, with no prefix matching:
+  `com.apple.keylayout.ThaiExtra` and `COM.APPLE.KEYLAYOUT.THAI` both use the neutral click.
+  If the input source cannot be read, use the neutral click.
 
 ### 3.4 Playing the sound (Q4, Q9)
 

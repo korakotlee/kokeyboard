@@ -10,3 +10,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "kokeyboard"
 path = "src/main.rs"
+
+[dependencies]
+core-foundation = "0.10"

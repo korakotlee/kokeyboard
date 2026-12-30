@@ -2,6 +2,7 @@
 //! capability `cli-interface`.
 
 use crate::filter::{should_play, KeyEvent, Modifiers};
+use crate::input_source::{current_input_source_id, map_input_source_id, sound_for_source};
 
 /// Version printed by `--version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -225,6 +226,30 @@ fn run_explain_filter(args: &[String]) -> Outcome {
     }
 }
 
+/// Two-line text for `current`. `None` means the live lookup failed.
+fn current_text(id: Option<&str>) -> String {
+    let shown = id.unwrap_or("(unknown)");
+    format!(
+        "input source: {shown}\nsound: {}\n",
+        sound_for_source(id).label()
+    )
+}
+
+fn run_current() -> Outcome {
+    Outcome::ok(current_text(current_input_source_id().as_deref()))
+}
+
+/// One-line text for `map <id>`, or a usage error for bad arguments.
+fn run_map(args: &[String]) -> Outcome {
+    let Some(id) = args.first() else {
+        return Outcome::error("kokeyboard: map: missing input source ID\n".to_string());
+    };
+    if let Some(extra) = args.get(1) {
+        return Outcome::error(format!("kokeyboard: map: unexpected argument '{extra}'\n"));
+    }
+    Outcome::ok(format!("{id} -> {}\n", map_input_source_id(id).label()))
+}
+
 /// Run the CLI with the given arguments (without the program name).
 pub fn run(args: &[String]) -> Outcome {
     let Some(first) = args.first() else {
@@ -234,6 +259,8 @@ pub fn run(args: &[String]) -> Outcome {
         "--version" | "-V" => Outcome::ok(version_text()),
         "--help" | "-h" => Outcome::ok(help_text()),
         "explain-filter" => run_explain_filter(&args[1..]),
+        "current" => run_current(),
+        "map" => run_map(&args[1..]),
         command if is_subcommand(command) => not_implemented(command),
         other => Outcome::error(format!(
             "kokeyboard: unknown command '{other}'\n{USAGE}\n"
@@ -484,5 +511,74 @@ mod tests {
     fn explain_filter_rejects_repeat_without_keycode() {
         let out = run(&args(&["explain-filter", "--repeat"]));
         assert_usage_error(&out, "--keycode");
+    }
+
+    #[test]
+    fn map_known_id_prints_english() {
+        let out = run(&args(&["map", "com.apple.keylayout.US"]));
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stdout, "com.apple.keylayout.US -> english\n");
+        assert_eq!(out.stderr, "");
+    }
+
+    #[test]
+    fn map_unknown_id_prints_neutral() {
+        let out = run(&args(&[
+            "map",
+            "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese",
+        ]));
+        assert_eq!(out.code, 0);
+        assert_eq!(
+            out.stdout,
+            "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese -> neutral\n"
+        );
+        assert_eq!(out.stderr, "");
+    }
+
+    #[test]
+    fn map_missing_id_is_a_usage_error() {
+        let out = run(&args(&["map"]));
+        assert_usage_error(&out, "missing input source ID");
+    }
+
+    #[test]
+    fn map_extra_argument_is_a_usage_error() {
+        let out = run(&args(&["map", "com.apple.keylayout.US", "extra"]));
+        assert_usage_error(&out, "extra");
+    }
+
+    #[test]
+    fn current_text_without_id_shows_unknown_and_neutral() {
+        assert_eq!(
+            current_text(None),
+            "input source: (unknown)\nsound: neutral\n"
+        );
+    }
+
+    #[test]
+    fn current_text_with_thai_id_shows_thai() {
+        assert_eq!(
+            current_text(Some("com.apple.keylayout.Thai")),
+            "input source: com.apple.keylayout.Thai\nsound: thai\n"
+        );
+    }
+
+    #[test]
+    fn current_command_prints_two_lines_and_exits_zero() {
+        let out = run(&args(&["current"]));
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stderr, "");
+        let lines: Vec<&str> = out.stdout.lines().collect();
+        assert_eq!(lines.len(), 2, "stdout was {:?}", out.stdout);
+        assert!(
+            lines[0].starts_with("input source: "),
+            "line 1 was {:?}",
+            lines[0]
+        );
+        assert!(
+            ["sound: english", "sound: thai", "sound: neutral"].contains(&lines[1]),
+            "line 2 was {:?}",
+            lines[1]
+        );
     }
 }
