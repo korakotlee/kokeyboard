@@ -1,6 +1,8 @@
 //! Command line entry. See `openspec/changes/project-scaffold-and-tdd-harness`
 //! capability `cli-interface`.
 
+use crate::filter::{should_play, KeyEvent, Modifiers};
+
 /// Version printed by `--version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -72,6 +74,157 @@ fn is_subcommand(name: &str) -> bool {
     SUBCOMMANDS.iter().any(|(known, _)| *known == name)
 }
 
+/// Width of the `case` column in `explain-filter` output.
+const EXPLAIN_CASE_WIDTH: usize = 25;
+/// Width of the `flags` column in `explain-filter` output.
+const EXPLAIN_FLAGS_WIDTH: usize = 17;
+
+/// Format the flags cell: modifiers in fixed order, then REPEAT, or `-`.
+fn flags_cell(event: &KeyEvent) -> String {
+    let mut flags: Vec<&str> = Vec::new();
+    if event.modifiers.contains(Modifiers::CMD) {
+        flags.push("CMD");
+    }
+    if event.modifiers.contains(Modifiers::CTRL) {
+        flags.push("CTRL");
+    }
+    if event.modifiers.contains(Modifiers::OPT) {
+        flags.push("OPT");
+    }
+    if event.modifiers.contains(Modifiers::SHIFT) {
+        flags.push("SHIFT");
+    }
+    if event.modifiers.contains(Modifiers::CAPS) {
+        flags.push("CAPS");
+    }
+    if event.autorepeat {
+        flags.push("REPEAT");
+    }
+    if flags.is_empty() {
+        "-".to_string()
+    } else {
+        flags.join(",")
+    }
+}
+
+/// Render one three-column decision line. Shared by table and custom mode.
+fn render_decision_row(case: &str, event: &KeyEvent) -> String {
+    format!(
+        "{case:<EXPLAIN_CASE_WIDTH$}{flags:<EXPLAIN_FLAGS_WIDTH$}{result}\n",
+        flags = flags_cell(event),
+        result = should_play(event),
+    )
+}
+
+fn plain_event(keycode: u16, modifiers: Modifiers, autorepeat: bool) -> KeyEvent {
+    KeyEvent {
+        keycode,
+        modifiers,
+        autorepeat,
+    }
+}
+
+/// The fixed QA table from ticket 002 §11.
+fn explain_table_text() -> String {
+    let none = Modifiers::default();
+    let rows: [(&str, KeyEvent); 10] = [
+        ("letter A", plain_event(0, none, false)),
+        ("shift + A", plain_event(0, Modifiers::SHIFT, false)),
+        ("cmd + C", plain_event(8, Modifiers::CMD, false)),
+        ("ctrl + C", plain_event(8, Modifiers::CTRL, false)),
+        ("option + E", plain_event(14, Modifiers::OPT, false)),
+        (
+            "cmd + shift + Z",
+            plain_event(6, Modifiers::CMD | Modifiers::SHIFT, false),
+        ),
+        ("shift key alone", plain_event(56, none, false)),
+        ("caps lock key alone", plain_event(57, none, false)),
+        ("letter A, hold (repeat)", plain_event(0, none, true)),
+        ("letter A, caps lock on", plain_event(0, Modifiers::CAPS, false)),
+    ];
+    let mut text = format!(
+        "{:<EXPLAIN_CASE_WIDTH$}{:<EXPLAIN_FLAGS_WIDTH$}{}\n",
+        "case", "flags", "result"
+    );
+    for (case, event) in rows {
+        text.push_str(&render_decision_row(case, &event));
+    }
+    text
+}
+
+fn parse_mods(list: &str) -> Result<Modifiers, String> {
+    let mut mods = Modifiers::default();
+    for item in list.split(',') {
+        let flag = match item {
+            "cmd" => Modifiers::CMD,
+            "ctrl" => Modifiers::CTRL,
+            "opt" => Modifiers::OPT,
+            "shift" => Modifiers::SHIFT,
+            "caps" => Modifiers::CAPS,
+            other => return Err(format!("unknown modifier '{other}'")),
+        };
+        mods = mods | flag;
+    }
+    Ok(mods)
+}
+
+/// Parse `explain-filter` options. `Ok(None)` means table mode.
+fn parse_explain_filter(args: &[String]) -> Result<Option<KeyEvent>, String> {
+    let mut keycode: Option<u16> = None;
+    let mut modifiers = Modifiers::default();
+    let mut saw_mods = false;
+    let mut repeat = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--keycode" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--keycode needs a keycode value".to_string())?;
+                let parsed: u16 = value
+                    .parse()
+                    .map_err(|_| format!("invalid keycode '{value}'"))?;
+                keycode = Some(parsed);
+                i += 2;
+            }
+            "--mods" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--mods needs a list of modifier names".to_string())?;
+                modifiers = modifiers | parse_mods(value)?;
+                saw_mods = true;
+                i += 2;
+            }
+            "--repeat" => {
+                repeat = true;
+                i += 1;
+            }
+            other => return Err(format!("unknown option '{other}'")),
+        }
+    }
+    match keycode {
+        Some(keycode) => Ok(Some(KeyEvent {
+            keycode,
+            modifiers,
+            autorepeat: repeat,
+        })),
+        None if saw_mods => Err("--mods needs --keycode".to_string()),
+        None if repeat => Err("--repeat needs --keycode".to_string()),
+        None => Ok(None),
+    }
+}
+
+fn run_explain_filter(args: &[String]) -> Outcome {
+    match parse_explain_filter(args) {
+        Ok(None) => Outcome::ok(explain_table_text()),
+        Ok(Some(event)) => Outcome::ok(render_decision_row(
+            &format!("keycode {}", event.keycode),
+            &event,
+        )),
+        Err(message) => Outcome::error(format!("kokeyboard: explain-filter: {message}\n")),
+    }
+}
+
 /// Run the CLI with the given arguments (without the program name).
 pub fn run(args: &[String]) -> Outcome {
     let Some(first) = args.first() else {
@@ -80,6 +233,7 @@ pub fn run(args: &[String]) -> Outcome {
     match first.as_str() {
         "--version" | "-V" => Outcome::ok(version_text()),
         "--help" | "-h" => Outcome::ok(help_text()),
+        "explain-filter" => run_explain_filter(&args[1..]),
         command if is_subcommand(command) => not_implemented(command),
         other => Outcome::error(format!(
             "kokeyboard: unknown command '{other}'\n{USAGE}\n"
@@ -162,5 +316,173 @@ mod tests {
         assert_eq!(out.stdout, "");
         assert!(out.stderr.contains("run"));
         assert!(out.stderr.contains("not implemented yet"));
+    }
+
+    /// Split a rendered line into its three columns (widths 25 and 17).
+    fn columns(line: &str) -> (String, String, String) {
+        assert!(line.len() >= 42, "line too short: {line:?}");
+        let case = line[..25].trim_end().to_string();
+        let flags = line[25..42].trim_end().to_string();
+        let result = line[42..].trim_end().to_string();
+        assert!(!flags.is_empty(), "flags column is empty: {line:?}");
+        assert!(!result.is_empty(), "result column is empty: {line:?}");
+        (case, flags, result)
+    }
+
+    fn rows(out: &Outcome) -> Vec<(String, String, String)> {
+        out.stdout.lines().map(columns).collect()
+    }
+
+    fn row(case: &str, flags: &str, result: &str) -> (String, String, String) {
+        (case.to_string(), flags.to_string(), result.to_string())
+    }
+
+    #[test]
+    fn explain_filter_prints_header_and_ten_rows() {
+        let out = run(&args(&["explain-filter"]));
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stderr, "");
+        assert_eq!(out.stdout.lines().count(), 11);
+        assert_eq!(
+            rows(&out),
+            vec![
+                row("case", "flags", "result"),
+                row("letter A", "-", "PLAY"),
+                row("shift + A", "SHIFT", "PLAY"),
+                row("cmd + C", "CMD", "silent (shortcut)"),
+                row("ctrl + C", "CTRL", "silent (shortcut)"),
+                row("option + E", "OPT", "silent (shortcut)"),
+                row("cmd + shift + Z", "CMD,SHIFT", "silent (shortcut)"),
+                row("shift key alone", "-", "silent (modifier key)"),
+                row("caps lock key alone", "-", "silent (modifier key)"),
+                row("letter A, hold (repeat)", "REPEAT", "silent (auto-repeat)"),
+                row("letter A, caps lock on", "CAPS", "PLAY"),
+            ]
+        );
+    }
+
+    #[test]
+    fn explain_filter_custom_ctrl() {
+        let out = run(&args(&["explain-filter", "--keycode", "8", "--mods", "ctrl"]));
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stderr, "");
+        assert_eq!(
+            rows(&out),
+            vec![row("keycode 8", "CTRL", "silent (shortcut)")]
+        );
+    }
+
+    #[test]
+    fn explain_filter_custom_cmd_shift() {
+        let out = run(&args(&[
+            "explain-filter",
+            "--keycode",
+            "8",
+            "--mods",
+            "cmd,shift",
+        ]));
+        assert_eq!(out.code, 0);
+        assert_eq!(
+            rows(&out),
+            vec![row("keycode 8", "CMD,SHIFT", "silent (shortcut)")]
+        );
+    }
+
+    #[test]
+    fn explain_filter_flags_use_fixed_order() {
+        let out = run(&args(&[
+            "explain-filter",
+            "--keycode",
+            "8",
+            "--mods",
+            "shift,cmd",
+        ]));
+        assert_eq!(out.code, 0);
+        assert_eq!(
+            rows(&out),
+            vec![row("keycode 8", "CMD,SHIFT", "silent (shortcut)")]
+        );
+    }
+
+    #[test]
+    fn explain_filter_plain_keycode() {
+        let out = run(&args(&["explain-filter", "--keycode", "8"]));
+        assert_eq!(out.code, 0);
+        assert_eq!(rows(&out), vec![row("keycode 8", "-", "PLAY")]);
+    }
+
+    #[test]
+    fn explain_filter_repeat_flag() {
+        let out = run(&args(&["explain-filter", "--keycode", "0", "--repeat"]));
+        assert_eq!(out.code, 0);
+        assert_eq!(
+            rows(&out),
+            vec![row("keycode 0", "REPEAT", "silent (auto-repeat)")]
+        );
+    }
+
+    fn assert_usage_error(out: &Outcome, needle: &str) {
+        assert_eq!(out.code, 2);
+        assert_eq!(out.stdout, "");
+        assert!(
+            out.stderr.contains(needle),
+            "stderr {:?} should contain {needle:?}",
+            out.stderr
+        );
+        assert_eq!(out.stderr.lines().count(), 1, "stderr should be one line");
+    }
+
+    #[test]
+    fn explain_filter_rejects_non_numeric_keycode() {
+        let out = run(&args(&["explain-filter", "--keycode", "abc"]));
+        assert_usage_error(&out, "abc");
+    }
+
+    #[test]
+    fn explain_filter_rejects_out_of_range_keycode() {
+        let out = run(&args(&["explain-filter", "--keycode", "70000"]));
+        assert_usage_error(&out, "70000");
+    }
+
+    #[test]
+    fn explain_filter_rejects_unknown_modifier() {
+        let out = run(&args(&["explain-filter", "--keycode", "8", "--mods", "hyper"]));
+        assert_usage_error(&out, "hyper");
+    }
+
+    #[test]
+    fn explain_filter_rejects_empty_modifier_item() {
+        let out = run(&args(&["explain-filter", "--keycode", "8", "--mods", "cmd,,shift"]));
+        assert_usage_error(&out, "unknown modifier");
+    }
+
+    #[test]
+    fn explain_filter_rejects_missing_keycode_value() {
+        let out = run(&args(&["explain-filter", "--keycode"]));
+        assert_usage_error(&out, "--keycode");
+    }
+
+    #[test]
+    fn explain_filter_rejects_missing_mods_value() {
+        let out = run(&args(&["explain-filter", "--keycode", "8", "--mods"]));
+        assert_usage_error(&out, "--mods");
+    }
+
+    #[test]
+    fn explain_filter_rejects_unknown_option() {
+        let out = run(&args(&["explain-filter", "--bogus"]));
+        assert_usage_error(&out, "--bogus");
+    }
+
+    #[test]
+    fn explain_filter_rejects_mods_without_keycode() {
+        let out = run(&args(&["explain-filter", "--mods", "ctrl"]));
+        assert_usage_error(&out, "--keycode");
+    }
+
+    #[test]
+    fn explain_filter_rejects_repeat_without_keycode() {
+        let out = run(&args(&["explain-filter", "--repeat"]));
+        assert_usage_error(&out, "--keycode");
     }
 }
