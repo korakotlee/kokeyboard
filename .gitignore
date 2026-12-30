@@ -1,0 +1,13 @@
+!openspec/
+!_tickets/
+# Rust build output
+/target/
+
+# macOS
+.DS_Store
+
+# Editor and OS temp files
+*.sw?
+*~
+*.tmp
+*.bak
