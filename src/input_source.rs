@@ -85,13 +85,22 @@ mod tests {
 
     #[test]
     fn english_ids_map_to_english() {
-        assert_eq!(map_input_source_id("com.apple.keylayout.ABC"), SoundSet::English);
-        assert_eq!(map_input_source_id("com.apple.keylayout.US"), SoundSet::English);
+        assert_eq!(
+            map_input_source_id("com.apple.keylayout.ABC"),
+            SoundSet::English
+        );
+        assert_eq!(
+            map_input_source_id("com.apple.keylayout.US"),
+            SoundSet::English
+        );
     }
 
     #[test]
     fn thai_ids_map_to_thai() {
-        assert_eq!(map_input_source_id("com.apple.keylayout.Thai"), SoundSet::Thai);
+        assert_eq!(
+            map_input_source_id("com.apple.keylayout.Thai"),
+            SoundSet::Thai
+        );
         assert_eq!(
             map_input_source_id("com.apple.keylayout.Thai-Puthai"),
             SoundSet::Thai

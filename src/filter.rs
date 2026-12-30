@@ -147,7 +147,10 @@ mod tests {
 
     #[test]
     fn plain_letter_plays() {
-        assert_eq!(should_play(&event(0, Modifiers::default(), false)), Decision::Play);
+        assert_eq!(
+            should_play(&event(0, Modifiers::default(), false)),
+            Decision::Play
+        );
     }
 
     #[test]
@@ -228,7 +231,10 @@ mod tests {
 
     #[test]
     fn unknown_keycode_plays() {
-        assert_eq!(should_play(&event(200, Modifiers::default(), false)), Decision::Play);
+        assert_eq!(
+            should_play(&event(200, Modifiers::default(), false)),
+            Decision::Play
+        );
     }
 
     #[test]

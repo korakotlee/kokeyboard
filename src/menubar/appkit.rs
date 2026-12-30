@@ -6,29 +6,29 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 
+use core_foundation::base::TCFType;
+use core_foundation::runloop::CFRunLoop;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
-    NSEventModifierFlags, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSSlider, NSTextField,
+    NSEventModifierFlags, NSMenu, NSMenuItem, NSSlider, NSStatusBar, NSStatusItem, NSTextField,
     NSView, NSWorkspace,
 };
-use core_foundation::base::TCFType;
-use core_foundation::runloop::CFRunLoop;
-use objc2_foundation::{NSString, NSPoint, NSRect, NSSize, NSURL};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use crate::audio::AudioEngine;
 use crate::menubar::model::MenuModel;
 use crate::settings::{default_settings_path, Settings};
-use crate::tap::{Permission, TapMachine, TapState};
+use crate::tap::{Permission, TapMachine};
 
 unsafe impl objc2_app_kit::NSMenuDelegate for KoKeyboardDelegate {}
 unsafe impl objc2_foundation::NSObjectProtocol for KoKeyboardDelegate {}
 
 thread_local! {
-    static DELEGATE: RefCell<Option<Retained<KoKeyboardDelegate>>> = RefCell::new(None);
-    static STATUS_ITEM: RefCell<Option<Retained<NSStatusItem>>> = RefCell::new(None);
+    static DELEGATE: RefCell<Option<Retained<KoKeyboardDelegate>>> = const { RefCell::new(None) };
+    static STATUS_ITEM: RefCell<Option<Retained<NSStatusItem>>> = const { RefCell::new(None) };
 }
 
 static ENGINE: Mutex<Option<Arc<AudioEngine>>> = Mutex::new(None);
@@ -38,6 +38,12 @@ static CURRENT_SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     muted: false,
     volume: 0.5,
 });
+static STATUS_SNAPSHOT: Mutex<crate::tap::StatusSnapshot> =
+    Mutex::new(crate::tap::StatusSnapshot {
+        audio: crate::audio::AudioStatus::Ok,
+        tap: crate::tap::TapState::Ok,
+        permission: crate::tap::Permission::Granted,
+    });
 static LAST_VOLUME_SAVE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static MAIN_RUN_LOOP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -58,6 +64,19 @@ define_class!(
     impl KoKeyboardDelegate {
         #[unsafe(method(menuWillOpen:))]
         fn menu_will_open(&self, _menu: &NSMenu) {
+            // Retry permission/tap state before rebuilding.
+            if unsafe { CGPreflightListenEventAccess() } {
+                if let Some(machine) = MACHINE.lock().unwrap().clone() {
+                    let mut m = machine.lock().unwrap();
+                    m.grant();
+                    if m.is_degraded() {
+                        m.reenable_succeeded();
+                    }
+                }
+                let mut snap = STATUS_SNAPSHOT.lock().unwrap();
+                snap.permission = crate::tap::Permission::Granted;
+                snap.tap = crate::tap::TapState::Ok;
+            }
             unsafe { rebuild_menu(); }
         }
 
@@ -173,13 +192,15 @@ unsafe fn rebuild_menu() {
     menu.removeAllItems();
 
     let settings = CURRENT_SETTINGS.lock().unwrap().clone();
+    let snapshot = *STATUS_SNAPSHOT.lock().unwrap();
     let permission = if unsafe { CGPreflightListenEventAccess() } {
         Permission::Granted
     } else {
         Permission::Missing
     };
-    let tap_state = TapState::Ok;
-    let model = MenuModel::build(settings.clone(), permission, tap_state);
+    let mut snapshot = snapshot;
+    snapshot.permission = permission;
+    let model = MenuModel::build_from_snapshot(settings.clone(), snapshot);
 
     let delegate = match DELEGATE.with(|d| d.borrow().clone()) {
         Some(d) => d,
@@ -225,7 +246,10 @@ unsafe fn rebuild_menu() {
                     NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(180.0, 22.0)),
                 );
                 let label = NSTextField::labelWithString(&NSString::from_str("Volume"), mtm);
-                label.setFrame(NSRect::new(NSPoint::new(20.0, 2.0), NSSize::new(60.0, 18.0)));
+                label.setFrame(NSRect::new(
+                    NSPoint::new(20.0, 2.0),
+                    NSSize::new(60.0, 18.0),
+                ));
                 container.addSubview(&label);
                 let slider = NSSlider::initWithFrame(
                     NSSlider::alloc(mtm),
@@ -277,10 +301,18 @@ pub fn run_app() -> i32 {
     };
     *ENGINE.lock().unwrap() = Some(engine.clone());
 
-    let machine = Arc::new(Mutex::new(TapMachine::new(!unsafe {
-        CGPreflightListenEventAccess()
-    })));
+    let permission_missing = !unsafe { CGPreflightListenEventAccess() };
+    let machine = Arc::new(Mutex::new(TapMachine::new(permission_missing)));
     *MACHINE.lock().unwrap() = Some(machine.clone());
+    *STATUS_SNAPSHOT.lock().unwrap() = crate::tap::StatusSnapshot {
+        audio: crate::audio::AudioStatus::Ok,
+        tap: crate::tap::TapState::Ok,
+        permission: if permission_missing {
+            crate::tap::Permission::Missing
+        } else {
+            crate::tap::Permission::Granted
+        },
+    };
 
     let engine_tap = engine.clone();
     let machine_tap = machine.clone();
@@ -318,7 +350,9 @@ pub fn run_app() -> i32 {
 
     STATUS_ITEM.with(|s| *s.borrow_mut() = Some(status_item));
 
-    unsafe { rebuild_menu(); }
+    unsafe {
+        rebuild_menu();
+    }
 
     let rl = CFRunLoop::get_current();
     MAIN_RUN_LOOP.store(rl.as_concrete_TypeRef() as *mut c_void, Ordering::Relaxed);

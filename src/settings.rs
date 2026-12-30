@@ -64,7 +64,6 @@ impl AsRef<Settings> for Settings {
     }
 }
 
-
 /// Store bound to a settings file path.
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
@@ -336,9 +335,15 @@ mod tests {
 
     fn store_default_loads() {
         let _lock = ENV_LOCK.lock().unwrap();
-        std::env::set_var("KOKEYBOARD_SETTINGS_PATH", "/tmp/kokeyboard-default-test.json");
+        std::env::set_var(
+            "KOKEYBOARD_SETTINGS_PATH",
+            "/tmp/kokeyboard-default-test.json",
+        );
         let store = SettingsStore::default();
-        assert_eq!(store.path().to_string_lossy(), "/tmp/kokeyboard-default-test.json");
+        assert_eq!(
+            store.path().to_string_lossy(),
+            "/tmp/kokeyboard-default-test.json"
+        );
         std::env::remove_var("KOKEYBOARD_SETTINGS_PATH");
     }
 }

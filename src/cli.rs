@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use crate::audio::{write_sample_dir, AudioEngine};
 use crate::filter::{should_play, KeyEvent, Modifiers};
-use crate::input_source::{current_input_source_id, map_input_source_id, sound_for_source, SoundSet};
+use crate::input_source::{
+    current_input_source_id, map_input_source_id, sound_for_source, SoundSet,
+};
 use crate::install;
 use crate::settings::{default_settings_path, Settings};
 
@@ -28,7 +30,10 @@ pub const EXIT_UNAVAILABLE: i32 = 3;
 /// Subcommands and their help text.
 const SUBCOMMANDS: [(&str, &str); 9] = [
     ("run", "run the menu bar app (default)"),
-    ("watch", "show key events, filter result, and sound in the terminal"),
+    (
+        "watch",
+        "show key events, filter result, and sound in the terminal",
+    ),
     ("play", "play one sound once"),
     ("current", "print the current input source"),
     ("map", "map an input source ID to a sound"),
@@ -73,7 +78,9 @@ fn help_text() -> String {
     for (name, about) in SUBCOMMANDS {
         text.push_str(&format!("  {name:<15}{about}\n"));
     }
-    text.push_str("\nOptions:\n  -h, --help       show this help\n  -V, --version    show the version\n");
+    text.push_str(
+        "\nOptions:\n  -h, --help       show this help\n  -V, --version    show the version\n",
+    );
     text
 }
 
@@ -151,7 +158,10 @@ fn explain_table_text() -> String {
         ("shift key alone", plain_event(56, none, false)),
         ("caps lock key alone", plain_event(57, none, false)),
         ("letter A, hold (repeat)", plain_event(0, none, true)),
-        ("letter A, caps lock on", plain_event(0, Modifiers::CAPS, false)),
+        (
+            "letter A, caps lock on",
+            plain_event(0, Modifiers::CAPS, false),
+        ),
     ];
     let mut text = format!(
         "{:<EXPLAIN_CASE_WIDTH$}{:<EXPLAIN_FLAGS_WIDTH$}{}\n",
@@ -304,9 +314,7 @@ fn parse_play(args: &[String]) -> Result<PlayOptions, String> {
         match arg {
             "--volume" => {
                 let raw = value()?;
-                let parsed: f32 = raw
-                    .parse()
-                    .map_err(|_| format!("invalid volume '{raw}'"))?;
+                let parsed: f32 = raw.parse().map_err(|_| format!("invalid volume '{raw}'"))?;
                 if !(0.0..=1.0).contains(&parsed) {
                     return Err(format!("volume '{raw}' is out of range 0.0 to 1.0"));
                 }
@@ -315,9 +323,7 @@ fn parse_play(args: &[String]) -> Result<PlayOptions, String> {
             }
             "--repeat" => {
                 let raw = value()?;
-                let parsed: usize = raw
-                    .parse()
-                    .map_err(|_| format!("invalid repeat '{raw}'"))?;
+                let parsed: usize = raw.parse().map_err(|_| format!("invalid repeat '{raw}'"))?;
                 if parsed < 1 {
                     return Err(format!("--repeat must be at least 1, got '{raw}'"));
                 }
@@ -451,7 +457,10 @@ fn run_settings_show() -> Outcome {
     let settings = Settings::load(&path);
     let mut stdout = String::new();
     stdout.push_str(&format!("path: {}\n", path.display()));
-    stdout.push_str(&format!("muted: {}  volume: {:.2}\n", settings.muted, settings.volume));
+    stdout.push_str(&format!(
+        "muted: {}  volume: {:.2}\n",
+        settings.muted, settings.volume
+    ));
     Outcome::ok(stdout)
 }
 
@@ -466,9 +475,9 @@ fn run_settings_set(args: &[String]) -> Outcome {
                 let raw = match args.get(i + 1) {
                     Some(v) => v.clone(),
                     None => {
-                        return Outcome::error(format!(
-                            "kokeyboard: settings: --muted needs a value\n"
-                        ))
+                        return Outcome::error(
+                            "kokeyboard: settings: --muted needs a value\n".to_string(),
+                        )
                     }
                 };
                 match raw.as_str() {
@@ -486,9 +495,9 @@ fn run_settings_set(args: &[String]) -> Outcome {
                 let raw = match args.get(i + 1) {
                     Some(v) => v.clone(),
                     None => {
-                        return Outcome::error(format!(
-                            "kokeyboard: settings: --volume needs a value\n"
-                        ))
+                        return Outcome::error(
+                            "kokeyboard: settings: --volume needs a value\n".to_string(),
+                        )
                     }
                 };
                 let parsed: f32 = match raw.parse() {
@@ -508,9 +517,7 @@ fn run_settings_set(args: &[String]) -> Outcome {
                 i += 2;
             }
             other if other.starts_with('-') => {
-                return Outcome::error(format!(
-                    "kokeyboard: settings: unknown option '{other}'\n"
-                ))
+                return Outcome::error(format!("kokeyboard: settings: unknown option '{other}'\n"))
             }
             other => {
                 return Outcome::error(format!(
@@ -534,12 +541,17 @@ fn run_settings_set(args: &[String]) -> Outcome {
             stderr: format!("kokeyboard: settings: {e}\n"),
         };
     }
-    Outcome::ok(format!("muted: {}  volume: {:.2}\n", settings.muted, settings.volume))
+    Outcome::ok(format!(
+        "muted: {}  volume: {:.2}\n",
+        settings.muted, settings.volume
+    ))
 }
 
 fn run_settings(args: &[String]) -> Outcome {
     let Some(sub) = args.first() else {
-        return Outcome::error("kokeyboard: settings: missing subcommand (show or set)\n".to_string());
+        return Outcome::error(
+            "kokeyboard: settings: missing subcommand (show or set)\n".to_string(),
+        );
     };
     match sub.as_str() {
         "show" => {
@@ -552,7 +564,9 @@ fn run_settings(args: &[String]) -> Outcome {
             run_settings_show()
         }
         "set" => run_settings_set(&args[1..]),
-        other => Outcome::error(format!("kokeyboard: settings: unknown subcommand '{other}'\n")),
+        other => Outcome::error(format!(
+            "kokeyboard: settings: unknown subcommand '{other}'\n"
+        )),
     }
 }
 
@@ -584,9 +598,7 @@ fn run_plist(args: &[String]) -> Outcome {
             }
         }
     }
-    let home = home.unwrap_or_else(|| {
-        std::env::var("HOME").unwrap_or_else(|_| ".".to_string())
-    });
+    let home = home.unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| ".".to_string()));
     Outcome::ok(install::render_plist(&home))
 }
 
@@ -619,7 +631,7 @@ pub fn run(args: &[String]) -> Outcome {
             }
         }
         "watch" => {
-            let settings = Settings::load(&default_settings_path());
+            let settings = Settings::load(default_settings_path());
             let engine = match AudioEngine::start(settings.volume, settings.muted) {
                 Ok(engine) => engine,
                 Err(error) => {
@@ -638,9 +650,7 @@ pub fn run(args: &[String]) -> Outcome {
             }
         }
         command if is_subcommand(command) => not_implemented(command),
-        other => Outcome::error(format!(
-            "kokeyboard: unknown command '{other}'\n{USAGE}\n"
-        )),
+        other => Outcome::error(format!("kokeyboard: unknown command '{other}'\n{USAGE}\n")),
     }
 }
 
@@ -793,14 +803,7 @@ mod tests {
 
     #[test]
     fn play_summary_line_format() {
-        let line = summary_line(
-            SoundSet::English,
-            70,
-            "MacBook Pro Speakers",
-            48000,
-            1,
-            0,
-        );
+        let line = summary_line(SoundSet::English, 70, "MacBook Pro Speakers", 48000, 1, 0);
         assert_eq!(
             line,
             "sound: english  duration: 70 ms  device: \"MacBook Pro Speakers\"  48000 Hz  voices started: 1  voices dropped: 0"
@@ -812,7 +815,6 @@ mod tests {
         let line = progress_line(0, 1, 1, 0);
         assert_eq!(line, "start 1: active: 1  started: 1  dropped: 0");
     }
-
 
     /// Split a rendered line into its three columns (widths 25 and 17).
     fn columns(line: &str) -> (String, String, String) {
@@ -859,7 +861,13 @@ mod tests {
 
     #[test]
     fn explain_filter_custom_ctrl() {
-        let out = run(&args(&["explain-filter", "--keycode", "8", "--mods", "ctrl"]));
+        let out = run(&args(&[
+            "explain-filter",
+            "--keycode",
+            "8",
+            "--mods",
+            "ctrl",
+        ]));
         assert_eq!(out.code, 0);
         assert_eq!(out.stderr, "");
         assert_eq!(
@@ -942,13 +950,25 @@ mod tests {
 
     #[test]
     fn explain_filter_rejects_unknown_modifier() {
-        let out = run(&args(&["explain-filter", "--keycode", "8", "--mods", "hyper"]));
+        let out = run(&args(&[
+            "explain-filter",
+            "--keycode",
+            "8",
+            "--mods",
+            "hyper",
+        ]));
         assert_usage_error(&out, "hyper");
     }
 
     #[test]
     fn explain_filter_rejects_empty_modifier_item() {
-        let out = run(&args(&["explain-filter", "--keycode", "8", "--mods", "cmd,,shift"]));
+        let out = run(&args(&[
+            "explain-filter",
+            "--keycode",
+            "8",
+            "--mods",
+            "cmd,,shift",
+        ]));
         assert_usage_error(&out, "unknown modifier");
     }
 
@@ -1056,10 +1076,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "kokeyboard-cli-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("kokeyboard-cli-{}-{nanos}", std::process::id()));
         let dir_str = dir.to_string_lossy().to_string();
         let out = run(&args(&["gen-samples", &dir_str]));
         assert_eq!(out.code, 0);
@@ -1117,7 +1135,9 @@ mod tests {
     #[test]
     fn settings_set_volume_updates_and_prints() {
         with_env_path(|| {
-            let out = run(&args(&["settings", "set", "--volume", "0.8", "--muted", "false"]));
+            let out = run(&args(&[
+                "settings", "set", "--volume", "0.8", "--muted", "false",
+            ]));
             assert_eq!(out.code, 0);
             assert_eq!(out.stdout, "muted: false  volume: 0.80\n");
             let out = run(&args(&["settings", "show"]));

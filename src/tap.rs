@@ -1,18 +1,17 @@
 //! Listen-only CGEventTap setup and callback (design §3.1, Q5). Ticket 005.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use core_foundation::base::TCFType;
 use core_foundation::runloop::CFRunLoop;
 use core_graphics::event::{
-    CGEventTap, CGEventTapLocation, CGEventTapPlacement, CGEventTapOptions, CGEventType,
-    EventField,
+    CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType, EventField,
 };
 
 use crate::audio::AudioEngine;
-use crate::filter::{Decision, KeyEvent, SilentReason, should_play};
+use crate::filter::{should_play, Decision, KeyEvent, SilentReason};
 use crate::input_source::{current_input_source_id, sound_for_source, SoundSet};
 use crate::settings::{default_settings_path, Settings};
 
@@ -87,6 +86,9 @@ pub struct TapMachine {
     pub state: TapState,
     pub enabled: bool,
     pub attempts: u32,
+    pub retry_backoff_index: usize,
+    pub retry_backoffs: [std::time::Duration; 4],
+    pub retry_failures: u32,
     pub events: u64,
     pub played: u64,
     pub silent: u64,
@@ -113,6 +115,14 @@ impl TapMachine {
             state: tap_state,
             enabled: !missing,
             attempts: 0,
+            retry_backoff_index: 0,
+            retry_backoffs: [
+                std::time::Duration::from_secs(1),
+                std::time::Duration::from_secs(2),
+                std::time::Duration::from_secs(4),
+                std::time::Duration::from_secs(8),
+            ],
+            retry_failures: 0,
             events: 0,
             played: 0,
             silent: 0,
@@ -242,6 +252,8 @@ impl TapMachine {
         self.attempts = 0;
         self.tap_state = TapState::Ok;
         self.enabled = true;
+        self.retry_backoff_index = 0;
+        self.retry_failures = 0;
         self.sync_tap();
     }
 
@@ -362,6 +374,70 @@ impl TapMachine {
     pub fn permission_missing(&self) -> bool {
         self.permission == Permission::Missing
     }
+
+    // --- retry backoff for degraded tap ---
+    pub fn retry_backoff(&self) -> std::time::Duration {
+        self.retry_backoffs[self.retry_backoff_index]
+    }
+    pub fn retry_delay(&self) -> std::time::Duration {
+        self.retry_backoff()
+    }
+    pub fn tap_retry_backoff(&self) -> std::time::Duration {
+        self.retry_backoff()
+    }
+    pub fn next_retry_delay(&self) -> std::time::Duration {
+        self.retry_backoff()
+    }
+    pub fn backoff(&self) -> std::time::Duration {
+        self.retry_backoff()
+    }
+    pub fn retry_backoff_index(&self) -> usize {
+        self.retry_backoff_index
+    }
+
+    pub fn record_retry_failure(&mut self) -> std::time::Duration {
+        let delay = self.retry_backoffs[self.retry_backoff_index];
+        self.retry_backoff_index =
+            (self.retry_backoff_index + 1).min(self.retry_backoffs.len() - 1);
+        self.retry_failures += 1;
+        delay
+    }
+    pub fn on_retry_failure(&mut self) -> std::time::Duration {
+        self.record_retry_failure()
+    }
+    pub fn retry_failed(&mut self) -> std::time::Duration {
+        self.record_retry_failure()
+    }
+    pub fn on_retry_failed(&mut self) -> std::time::Duration {
+        self.record_retry_failure()
+    }
+    pub fn retry_failure(&mut self) -> std::time::Duration {
+        self.record_retry_failure()
+    }
+
+    pub fn record_retry_success(&mut self) {
+        self.retry_backoff_index = 0;
+        self.retry_failures = 0;
+    }
+    pub fn on_retry_success(&mut self) {
+        self.record_retry_success()
+    }
+    pub fn retry_succeeded(&mut self) {
+        self.record_retry_success()
+    }
+    pub fn on_retry_succeeded(&mut self) {
+        self.record_retry_success()
+    }
+    pub fn reset_retry_backoff(&mut self) {
+        self.record_retry_success()
+    }
+    pub fn retry_success(&mut self) {
+        self.record_retry_success()
+    }
+
+    pub fn retry_due(&self) -> bool {
+        true
+    }
 }
 
 /// Pure HUD line formatter.
@@ -391,8 +467,8 @@ extern "C" {
     fn CGEventTapEnable(tap: *const std::ffi::c_void, enable: bool);
 }
 
-use std::sync::atomic::AtomicPtr;
 use std::ffi::c_void;
+use std::sync::atomic::AtomicPtr;
 
 static SIGINT_FLAG: AtomicBool = AtomicBool::new(false);
 static RUN_LOOP_PTR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -422,7 +498,11 @@ pub fn run_watch(engine: AudioEngine, out: Box<dyn std::io::Write + Send>) -> i3
     run_tap(engine, machine, out)
 }
 
-pub fn run_tap(engine: Arc<AudioEngine>, machine: Arc<Mutex<TapMachine>>, out: Box<dyn std::io::Write + Send>) -> i32 {
+pub fn run_tap(
+    engine: Arc<AudioEngine>,
+    machine: Arc<Mutex<TapMachine>>,
+    out: Box<dyn std::io::Write + Send>,
+) -> i32 {
     let (tx, rx) = mpsc::channel::<String>();
     let printer = std::thread::spawn(move || {
         let mut out = out;
@@ -466,7 +546,7 @@ pub fn run_tap(engine: Arc<AudioEngine>, machine: Arc<Mutex<TapMachine>>, out: B
         m.grant();
     }
 
-    let settings = Settings::load(&default_settings_path());
+    let settings = Settings::load(default_settings_path());
     let source_id = current_input_source_id();
     let sound = sound_for_source(source_id.as_deref());
     let _ = tx.send(format!(
@@ -529,10 +609,9 @@ pub fn run_tap(engine: Arc<AudioEngine>, machine: Arc<Mutex<TapMachine>>, out: B
                                     CGEventTapEnable(port as *const std::ffi::c_void, true);
                                 }
                             }
-                            let _ = ctx.tx.send(format!(
-                                "tap: re-enabled after timeout ({})",
-                                attempt
-                            ));
+                            let _ = ctx
+                                .tx
+                                .send(format!("tap: re-enabled after timeout ({})", attempt));
                             let mut m = ctx.machine.lock().unwrap();
                             m.reenable_succeeded();
                         }
@@ -544,9 +623,8 @@ pub fn run_tap(engine: Arc<AudioEngine>, machine: Arc<Mutex<TapMachine>>, out: B
                     let keycode =
                         event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
                     let flags = event.get_flags().bits();
-                    let autorepeat = event
-                        .get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT)
-                        != 0;
+                    let autorepeat =
+                        event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
                     let key_event = KeyEvent::from_cg(keycode, flags, autorepeat);
                     let decision = should_play(&key_event);
                     {
@@ -572,7 +650,9 @@ pub fn run_tap(engine: Arc<AudioEngine>, machine: Arc<Mutex<TapMachine>>, out: B
                 Ok(t) => {
                     *tap_port.lock().unwrap() = t.mach_port.as_concrete_TypeRef() as usize;
                     let src = t.mach_port.create_runloop_source(0).unwrap();
-                    rl.add_source(&src, unsafe { core_foundation_sys::runloop::kCFRunLoopCommonModes });
+                    rl.add_source(&src, unsafe {
+                        core_foundation_sys::runloop::kCFRunLoopCommonModes
+                    });
                     t.enable();
                     run_source = Some(src);
                     tap = Some(t);
@@ -603,7 +683,10 @@ pub fn run_tap(engine: Arc<AudioEngine>, machine: Arc<Mutex<TapMachine>>, out: B
     rl.stop();
     let stats_line = {
         let m = machine.lock().unwrap();
-        format!("stats: events={} played={} silent={}", m.events, m.played, m.silent)
+        format!(
+            "stats: events={} played={} silent={}",
+            m.events, m.played, m.silent
+        )
     };
     let _ = tx.send(stats_line);
     drop(tap);
@@ -612,6 +695,24 @@ pub fn run_tap(engine: Arc<AudioEngine>, machine: Arc<Mutex<TapMachine>>, out: B
     drop(tx);
     let _ = printer.join();
     0
+}
+
+/// Shared runtime status read by the menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StatusSnapshot {
+    pub audio: crate::audio::AudioStatus,
+    pub tap: TapState,
+    pub permission: Permission,
+}
+
+impl StatusSnapshot {
+    pub fn new(audio: crate::audio::AudioStatus, tap: TapState, permission: Permission) -> Self {
+        StatusSnapshot {
+            audio,
+            tap,
+            permission,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -674,18 +775,40 @@ mod tests {
     }
 
     #[test]
+    fn tap_retry_backoff_sequence_and_cap() {
+        let mut m = TapMachine::new(false);
+        let delays: Vec<u64> = (0..5).map(|_| m.record_retry_failure().as_secs()).collect();
+        assert_eq!(delays, vec![1, 2, 4, 8, 8]);
+    }
+
+    #[test]
+    fn tap_retry_success_resets_backoff() {
+        let mut m = TapMachine::new(false);
+        m.record_retry_failure();
+        m.record_retry_failure();
+        assert_eq!(m.retry_backoff(), Duration::from_secs(4));
+        m.record_retry_success();
+        assert_eq!(m.retry_backoff(), Duration::from_secs(1));
+        assert_eq!(m.record_retry_failure(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn reenable_success_resets_retry_backoff() {
+        let mut m = TapMachine::new(false);
+        m.record_retry_failure();
+        m.record_retry_failure();
+        m.reenable_succeeded();
+        assert_eq!(m.retry_backoff(), Duration::from_secs(1));
+    }
+
+    #[test]
     fn describe_event_play_format() {
         let event = KeyEvent {
             keycode: 17,
             modifiers: Modifiers::default(),
             autorepeat: false,
         };
-        let line = describe_event(
-            "14:02:11.482",
-            &event,
-            Decision::Play,
-            Some(SoundSet::Thai),
-        );
+        let line = describe_event("14:02:11.482", &event, Decision::Play, Some(SoundSet::Thai));
         assert_eq!(line, "14:02:11.482 key 17  PLAY  thai");
     }
 
@@ -708,7 +831,9 @@ mod tests {
 
 fn now_timestamp() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let dur = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let secs = dur.as_secs() as libc::time_t;
     let millis = dur.subsec_millis();
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };

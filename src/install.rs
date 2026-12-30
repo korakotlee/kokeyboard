@@ -5,8 +5,21 @@ use std::path::{Path, PathBuf};
 /// Render the LaunchAgent plist for the given home directory.
 pub fn render_plist(home: impl AsRef<Path>) -> String {
     let home = home.as_ref();
-    let program = xml_escape(&home.join("Library").join("Application Support").join("KoKeyboard").join("kokeyboard").to_string_lossy());
-    let log = xml_escape(&home.join("Library").join("Logs").join("KoKeyboard.log").to_string_lossy());
+    let program = xml_escape(
+        &home
+            .join("Library")
+            .join("Application Support")
+            .join("KoKeyboard")
+            .join("kokeyboard")
+            .to_string_lossy(),
+    );
+    let log = xml_escape(
+        &home
+            .join("Library")
+            .join("Logs")
+            .join("KoKeyboard.log")
+            .to_string_lossy(),
+    );
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\"\n\
@@ -60,7 +73,10 @@ pub fn plist_path(home: impl AsRef<Path>) -> PathBuf {
 
 /// Path to the log file.
 pub fn log_path(home: impl AsRef<Path>) -> PathBuf {
-    home.as_ref().join("Library").join("Logs").join("KoKeyboard.log")
+    home.as_ref()
+        .join("Library")
+        .join("Logs")
+        .join("KoKeyboard.log")
 }
 
 /// Path to settings.json.
@@ -96,7 +112,9 @@ mod tests {
     fn render_contains_required() {
         let out = render_plist("/Users/test");
         assert!(out.contains("<string>com.korakot.kokeyboard</string>"));
-        assert!(out.contains("<string>/Users/test/Library/Application Support/KoKeyboard/kokeyboard</string>"));
+        assert!(out.contains(
+            "<string>/Users/test/Library/Application Support/KoKeyboard/kokeyboard</string>"
+        ));
         assert!(out.contains("<key>RunAtLoad</key>"));
         assert!(out.contains("<true/>"));
         assert!(out.contains("<key>KeepAlive</key>"));
@@ -142,10 +160,22 @@ mod tests {
     #[test]
     fn path_helpers() {
         let home = "/Users/test";
-        assert_eq!(binary_path(home), PathBuf::from("/Users/test/Library/Application Support/KoKeyboard/kokeyboard"));
-        assert_eq!(plist_path(home), PathBuf::from("/Users/test/Library/LaunchAgents/com.korakot.kokeyboard.plist"));
-        assert_eq!(log_path(home), PathBuf::from("/Users/test/Library/Logs/KoKeyboard.log"));
-        assert_eq!(settings_path(home), PathBuf::from("/Users/test/Library/Application Support/KoKeyboard/settings.json"));
+        assert_eq!(
+            binary_path(home),
+            PathBuf::from("/Users/test/Library/Application Support/KoKeyboard/kokeyboard")
+        );
+        assert_eq!(
+            plist_path(home),
+            PathBuf::from("/Users/test/Library/LaunchAgents/com.korakot.kokeyboard.plist")
+        );
+        assert_eq!(
+            log_path(home),
+            PathBuf::from("/Users/test/Library/Logs/KoKeyboard.log")
+        );
+        assert_eq!(
+            settings_path(home),
+            PathBuf::from("/Users/test/Library/Application Support/KoKeyboard/settings.json")
+        );
     }
 
     #[test]

@@ -92,7 +92,10 @@ pub fn render_sample(sound: SoundSet) -> Vec<i16> {
         let noise = rng.next_unit() * (-t / p.noise_decay_s).exp() * p.noise_gain;
         raw.push(tone + noise);
     }
-    let max = raw.iter().fold(0.0_f32, |acc, v| acc.max(v.abs())).max(1e-6);
+    let max = raw
+        .iter()
+        .fold(0.0_f32, |acc, v| acc.max(v.abs()))
+        .max(1e-6);
     let scale = PEAK_LEVEL / max * 32767.0;
     raw.iter()
         .map(|v| (v * scale).round().clamp(-32768.0, 32767.0) as i16)
@@ -126,6 +129,32 @@ fn sound_index(sound: SoundSet) -> usize {
     }
 }
 
+/// Status of the audio subsystem reported to the menu and logs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AudioStatus {
+    Ok,
+    Reopening,
+    NoDevice,
+    Error,
+}
+
+impl AudioStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AudioStatus::Ok => "ok",
+            AudioStatus::Reopening => "reopening",
+            AudioStatus::NoDevice => "no output device",
+            AudioStatus::Error => "error",
+        }
+    }
+}
+
+impl std::fmt::Display for AudioStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Error returned when the audio output cannot be opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioError(pub String);
@@ -137,6 +166,177 @@ impl std::fmt::Display for AudioError {
 }
 
 impl std::error::Error for AudioError {}
+
+use std::time::{Duration, Instant};
+
+/// Pure audio supervisor with an injected clock. Tracks retry backoff for
+/// opening the output stream: 0.5 s, 1 s, 2 s, 4 s, 8 s (capped), forever.
+/// A successful open resets the backoff to 0.5 s.
+pub struct AudioSupervisor {
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+    backoffs: [Duration; 5],
+    index: usize,
+    next_retry: Option<Instant>,
+    failures: u32,
+}
+
+impl AudioSupervisor {
+    const BACKOFFS: [Duration; 5] = [
+        Duration::from_millis(500),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+        Duration::from_secs(4),
+        Duration::from_secs(8),
+    ];
+
+    /// Create a supervisor using the given clock function.
+    pub fn new<F>(clock: F) -> Self
+    where
+        F: Fn() -> Instant + Send + Sync + 'static,
+    {
+        AudioSupervisor {
+            clock: Arc::new(clock),
+            backoffs: Self::BACKOFFS,
+            index: 0,
+            next_retry: None,
+            failures: 0,
+        }
+    }
+
+    /// Alias for `new`.
+    pub fn with_clock<F>(clock: F) -> Self
+    where
+        F: Fn() -> Instant + Send + Sync + 'static,
+    {
+        Self::new(clock)
+    }
+
+    /// Alias for `new`.
+    pub fn with<F>(clock: F) -> Self
+    where
+        F: Fn() -> Instant + Send + Sync + 'static,
+    {
+        Self::new(clock)
+    }
+
+    /// Create a supervisor using the real clock.
+    pub fn default_clock() -> Self {
+        Self::new(Instant::now)
+    }
+
+    /// Current clock instant.
+    pub fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
+    /// Current backoff delay that the next failure would use.
+    pub fn current_backoff(&self) -> Duration {
+        self.backoffs[self.index]
+    }
+
+    /// Alias.
+    pub fn next_delay(&self) -> Duration {
+        self.current_backoff()
+    }
+
+    /// Alias.
+    pub fn retry_delay(&self) -> Duration {
+        self.current_backoff()
+    }
+
+    /// Alias.
+    pub fn backoff(&self) -> Duration {
+        self.current_backoff()
+    }
+
+    /// Alias.
+    pub fn delay(&self) -> Duration {
+        self.current_backoff()
+    }
+
+    /// Record a failed open and return the delay to wait before retrying.
+    pub fn record_failure(&mut self) -> Duration {
+        let delay = self.backoffs[self.index];
+        self.index = (self.index + 1).min(self.backoffs.len() - 1);
+        self.failures += 1;
+        self.next_retry = Some((self.clock)() + delay);
+        delay
+    }
+
+    /// Aliases.
+    pub fn on_error(&mut self) -> Duration {
+        self.record_failure()
+    }
+    pub fn failure(&mut self) -> Duration {
+        self.record_failure()
+    }
+    pub fn on_failure(&mut self) -> Duration {
+        self.record_failure()
+    }
+    pub fn error(&mut self) -> Duration {
+        self.record_failure()
+    }
+    pub fn record_error(&mut self) -> Duration {
+        self.record_failure()
+    }
+
+    /// Record a successful open and reset the backoff to 0.5 s.
+    pub fn record_success(&mut self) {
+        self.index = 0;
+        self.failures = 0;
+        self.next_retry = None;
+    }
+
+    /// Aliases.
+    pub fn on_success(&mut self) {
+        self.record_success()
+    }
+    pub fn success(&mut self) {
+        self.record_success()
+    }
+    pub fn on_open(&mut self) {
+        self.record_success()
+    }
+    pub fn opened(&mut self) {
+        self.record_success()
+    }
+    pub fn reset(&mut self) {
+        self.record_success()
+    }
+
+    /// When the next retry is due, if any.
+    pub fn next_retry_at(&self) -> Option<Instant> {
+        self.next_retry
+    }
+
+    /// Alias.
+    pub fn next_retry(&self) -> Option<Instant> {
+        self.next_retry
+    }
+
+    /// Whether a retry is due at `now`.
+    pub fn should_retry(&self, now: Instant) -> bool {
+        match self.next_retry {
+            Some(t) => now >= t,
+            None => true,
+        }
+    }
+
+    /// Alias.
+    pub fn retry_due(&self, now: Instant) -> bool {
+        self.should_retry(now)
+    }
+
+    /// Number of failures recorded.
+    pub fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    /// Alias.
+    pub fn failure_count(&self) -> u32 {
+        self.failures
+    }
+}
 
 /// Messages sent from key/UI threads to the audio callback.
 enum Command {
@@ -181,7 +381,7 @@ where
     let mut volume = volume;
     let mut muted = muted;
     device.build_output_stream(
-        config.clone(),
+        *config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             while let Ok(command) = rx.try_recv() {
                 match command {
@@ -236,7 +436,7 @@ impl AudioEngine {
             })
             .unwrap_or(default_config);
         let sample_rate = chosen.sample_rate();
-        let stream_config: cpal::StreamConfig = chosen.clone().into();
+        let stream_config: cpal::StreamConfig = chosen.into();
 
         let mut buffers: Vec<Arc<[f32]>> = Vec::with_capacity(3);
         let mut durations_ms = [0_u32; 3];
@@ -244,8 +444,7 @@ impl AudioEngine {
             let decoded = embedded_sample(sound)
                 .map_err(|error| AudioError(format!("embedded sample: {error}")))?;
             let frames = decoded.samples.len() as u64;
-            durations_ms[sound_index(sound)] =
-                ((frames * 1000 + 22050) / 44100) as u32;
+            durations_ms[sound_index(sound)] = ((frames * 1000 + 22050) / 44100) as u32;
             let resampled = resample(&decoded.samples, decoded.sample_rate, sample_rate);
             buffers.push(Arc::from(resampled.into_boxed_slice()));
         }
@@ -350,7 +549,8 @@ impl AudioEngine {
 
 /// Write `<dir>/<label>.wav` for `sound`, creating `dir` when needed.
 pub fn write_sample_dir(dir: &Path, sound: SoundSet) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
     let path = dir.join(format!("{}.wav", sound.label()));
     let spec = hound::WavSpec {
         channels: 1,
@@ -414,7 +614,7 @@ pub fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     let len = input.len() as u64;
     let from = from_rate as u64;
     let to = to_rate as u64;
-    let out_len = ((len * to + from - 1) / from) as usize;
+    let out_len = ((len * to).div_ceil(from)) as usize;
     let last = input.len() - 1;
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
@@ -447,7 +647,9 @@ mod tests {
             let mut writer = hound::WavWriter::new(&mut cursor, spec).expect("write wav header");
             for value in samples {
                 if bits == 8 {
-                    writer.write_sample(*value as i8).expect("write 8-bit sample");
+                    writer
+                        .write_sample(*value as i8)
+                        .expect("write 8-bit sample");
                 } else {
                     writer.write_sample(*value).expect("write sample");
                 }
@@ -493,17 +695,17 @@ mod tests {
             assert_eq!(decoded.sample_rate, 44100, "{}", sound.label());
             assert!(!decoded.samples.is_empty(), "{}", sound.label());
             let ms = decoded.samples.len() as f32 * 1000.0 / decoded.sample_rate as f32;
-            assert!(
-                (60.0..=120.0).contains(&ms),
-                "{} is {ms} ms",
-                sound.label()
-            );
+            assert!((60.0..=120.0).contains(&ms), "{} is {ms} ms", sound.label());
             let peak = decoded
                 .samples
                 .iter()
                 .fold(0.0_f32, |acc, v| acc.max(v.abs()));
             let db = 20.0 * peak.log10();
-            assert!((db + 3.0).abs() <= 0.5, "{} peak is {db} dBFS", sound.label());
+            assert!(
+                (db + 3.0).abs() <= 0.5,
+                "{} peak is {db} dBFS",
+                sound.label()
+            );
         }
     }
 
@@ -568,7 +770,11 @@ mod tests {
             let ms = reader.duration() as f32 * 1000.0 / spec.sample_rate as f32;
             assert!((60.0..=120.0).contains(&ms), "{} is {ms} ms", sound.label());
             let db = peak_db(&path);
-            assert!((db + 3.0).abs() <= 0.5, "{} peak is {db} dBFS", sound.label());
+            assert!(
+                (db + 3.0).abs() <= 0.5,
+                "{} peak is {db} dBFS",
+                sound.label()
+            );
         }
         let english = std::fs::read(dir.join("english.wav")).unwrap();
         let thai = std::fs::read(dir.join("thai.wav")).unwrap();
@@ -592,6 +798,49 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    fn fake_clock(start: Instant) -> impl Fn() -> Instant + Send + Sync + 'static {
+        let now = Arc::new(std::sync::Mutex::new(start));
+        let now_clone = Arc::clone(&now);
+        move || *now_clone.lock().unwrap()
+    }
+
+    #[test]
+    fn audio_supervisor_backoff_sequence_and_cap() {
+        let start = Instant::now();
+        let mut sup = AudioSupervisor::new(fake_clock(start));
+        let delays: Vec<u64> = (0..6)
+            .map(|_| sup.record_failure().as_millis() as u64)
+            .collect();
+        assert_eq!(delays, vec![500, 1000, 2000, 4000, 8000, 8000]);
+    }
+
+    #[test]
+    fn audio_supervisor_success_resets_backoff() {
+        let start = Instant::now();
+        let mut sup = AudioSupervisor::new(fake_clock(start));
+        sup.record_failure();
+        sup.record_failure();
+        assert_eq!(sup.current_backoff(), Duration::from_secs(2));
+        sup.record_success();
+        assert_eq!(sup.current_backoff(), Duration::from_millis(500));
+        assert_eq!(sup.record_failure(), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn audio_supervisor_next_retry_at_uses_clock() {
+        let start = Instant::now();
+        let mut sup = AudioSupervisor::new(fake_clock(start));
+        assert!(sup.next_retry_at().is_none());
+        let delay = sup.record_failure();
+        assert_eq!(delay, Duration::from_millis(500));
+        assert_eq!(
+            sup.next_retry_at(),
+            Some(start + Duration::from_millis(500))
+        );
+        assert!(sup.should_retry(start + Duration::from_millis(500)));
+        assert!(!sup.should_retry(start));
     }
 
     #[test]

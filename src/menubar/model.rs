@@ -1,7 +1,11 @@
 //! Pure menu model for the KoKeyboard menu bar item (ticket 007).
 
+use crate::audio::AudioStatus;
 use crate::settings::Settings;
 use crate::tap::{Permission, TapState};
+
+pub use crate::audio::AudioStatus as AudioState;
+pub use crate::tap::StatusSnapshot;
 
 /// Sound set alias re-exported for callers that expect it here.
 pub use crate::input_source::SoundSet;
@@ -86,9 +90,53 @@ impl MenuModel {
         P: Into<Permission>,
         T: Into<TapState>,
     {
+        Self::build_with_audio(settings, permission, tap_state, AudioStatus::Ok)
+    }
+
+    pub fn build_with_audio<S, P, T>(
+        settings: S,
+        permission: P,
+        tap_state: T,
+        audio_status: AudioStatus,
+    ) -> Self
+    where
+        S: AsRef<Settings>,
+        P: Into<Permission>,
+        T: Into<TapState>,
+    {
         let settings = settings.as_ref();
         let permission = permission.into();
         let tap_state = tap_state.into();
+        Self::build_inner(settings, permission, tap_state, audio_status)
+    }
+
+    pub fn build_from_snapshot<S>(settings: S, snapshot: StatusSnapshot) -> Self
+    where
+        S: AsRef<Settings>,
+    {
+        Self::build_with_audio(settings, snapshot.permission, snapshot.tap, snapshot.audio)
+    }
+
+    pub fn build_with_snapshot<S>(settings: S, snapshot: StatusSnapshot) -> Self
+    where
+        S: AsRef<Settings>,
+    {
+        Self::build_from_snapshot(settings, snapshot)
+    }
+
+    pub fn build_with_status<S>(settings: S, snapshot: StatusSnapshot) -> Self
+    where
+        S: AsRef<Settings>,
+    {
+        Self::build_from_snapshot(settings, snapshot)
+    }
+
+    fn build_inner(
+        settings: &Settings,
+        permission: Permission,
+        tap_state: TapState,
+        audio_status: AudioStatus,
+    ) -> Self {
         let granted = permission == Permission::Granted;
         let degraded = tap_state == TapState::Degraded;
 
@@ -200,6 +248,20 @@ impl MenuModel {
             });
         }
 
+        // Audio status line (only when no output device)
+        if audio_status == AudioStatus::NoDevice || audio_status == AudioStatus::Error {
+            items.push(MenuItem {
+                kind: MenuItemKind::Status,
+                label: "Audio: no output device".to_string(),
+                enabled: false,
+                checked: false,
+                value: None,
+                key_equivalent: None,
+                action: None,
+                sound: None,
+            });
+        }
+
         // 9. Separator
         items.push(Self::separator());
 
@@ -265,7 +327,10 @@ mod tests {
         assert_eq!(labels[4], "Mute sound");
         assert_eq!(labels[5], "Volume");
         assert!(labels[6].is_empty());
-        assert_eq!(labels[7], "Layout: English = click, Thai = thock, Other = neutral");
+        assert_eq!(
+            labels[7],
+            "Layout: English = click, Thai = thock, Other = neutral"
+        );
         assert_eq!(labels[8], "Input Monitoring: OK");
         assert_eq!(labels[10], "Quit KoKeyboard");
     }
@@ -275,8 +340,14 @@ mod tests {
         let model = build_default();
         assert!(model.items[1].enabled);
         assert!(model.items[2].enabled);
-        assert_eq!(model.items[1].action, Some(MenuAction::Preview(SoundSet::English)));
-        assert_eq!(model.items[2].action, Some(MenuAction::Preview(SoundSet::Thai)));
+        assert_eq!(
+            model.items[1].action,
+            Some(MenuAction::Preview(SoundSet::English))
+        );
+        assert_eq!(
+            model.items[2].action,
+            Some(MenuAction::Preview(SoundSet::Thai))
+        );
     }
 
     #[test]
@@ -284,7 +355,11 @@ mod tests {
         let mut settings = Settings::default();
         settings.muted = true;
         let model = MenuModel::build(settings, Permission::Granted, TapState::Ok);
-        let mute = model.items.iter().find(|i| i.label == "Mute sound").unwrap();
+        let mute = model
+            .items
+            .iter()
+            .find(|i| i.label == "Mute sound")
+            .unwrap();
         assert!(mute.checked);
         let volume = model.items.iter().find(|i| i.label == "Volume").unwrap();
         assert!(!volume.enabled);
@@ -293,7 +368,11 @@ mod tests {
     #[test]
     fn unmuted_unchecked_and_enabled() {
         let model = build_default();
-        let mute = model.items.iter().find(|i| i.label == "Mute sound").unwrap();
+        let mute = model
+            .items
+            .iter()
+            .find(|i| i.label == "Mute sound")
+            .unwrap();
         assert!(!mute.checked);
         let volume = model.items.iter().find(|i| i.label == "Volume").unwrap();
         assert!(volume.enabled);
@@ -303,17 +382,33 @@ mod tests {
     #[test]
     fn permission_missing_rows() {
         let model = MenuModel::build(Settings::default(), Permission::Missing, TapState::Ok);
-        assert!(model.items.iter().any(|i| i.label == "Input Monitoring: missing"));
-        let grant = model.items.iter().find(|i| i.label == "Grant Input Monitoring…").unwrap();
+        assert!(model
+            .items
+            .iter()
+            .any(|i| i.label == "Input Monitoring: missing"));
+        let grant = model
+            .items
+            .iter()
+            .find(|i| i.label == "Grant Input Monitoring…")
+            .unwrap();
         assert!(grant.enabled);
-        assert!(!model.items.iter().any(|i| i.label == "Input Monitoring: OK"));
+        assert!(!model
+            .items
+            .iter()
+            .any(|i| i.label == "Input Monitoring: OK"));
     }
 
     #[test]
     fn permission_ok_row() {
         let model = build_default();
-        assert!(model.items.iter().any(|i| i.label == "Input Monitoring: OK"));
-        assert!(!model.items.iter().any(|i| i.label == "Grant Input Monitoring…"));
+        assert!(model
+            .items
+            .iter()
+            .any(|i| i.label == "Input Monitoring: OK"));
+        assert!(!model
+            .items
+            .iter()
+            .any(|i| i.label == "Grant Input Monitoring…"));
     }
 
     #[test]
@@ -325,15 +420,26 @@ mod tests {
     #[test]
     fn legend_exact() {
         let model = build_default();
-        assert!(model.items.iter().any(|i| i.label == "Layout: English = click, Thai = thock, Other = neutral"));
+        assert!(model
+            .items
+            .iter()
+            .any(|i| i.label == "Layout: English = click, Thai = thock, Other = neutral"));
     }
 
     #[test]
     fn key_equivalents() {
         let model = build_default();
-        let mute = model.items.iter().find(|i| i.label == "Mute sound").unwrap();
+        let mute = model
+            .items
+            .iter()
+            .find(|i| i.label == "Mute sound")
+            .unwrap();
         assert_eq!(mute.key_equivalent.as_deref(), Some("⌘M"));
-        let quit = model.items.iter().find(|i| i.label == "Quit KoKeyboard").unwrap();
+        let quit = model
+            .items
+            .iter()
+            .find(|i| i.label == "Quit KoKeyboard")
+            .unwrap();
         assert_eq!(quit.key_equivalent.as_deref(), Some("⌘Q"));
     }
 
@@ -343,6 +449,48 @@ mod tests {
         let volume = model.items.iter().find(|i| i.label == "Volume").unwrap();
         let v = volume.value.unwrap();
         assert!((0.0..=1.0).contains(&v));
+    }
+
+    #[test]
+    fn audio_no_device_line_present_when_error() {
+        let model = MenuModel::build_with_audio(
+            Settings::default(),
+            Permission::Granted,
+            TapState::Ok,
+            AudioStatus::NoDevice,
+        );
+        assert!(model
+            .items
+            .iter()
+            .any(|i| i.label == "Audio: no output device"));
+    }
+
+    #[test]
+    fn audio_no_device_line_absent_when_ok() {
+        let model = MenuModel::build_with_audio(
+            Settings::default(),
+            Permission::Granted,
+            TapState::Ok,
+            AudioStatus::Ok,
+        );
+        assert!(!model
+            .items
+            .iter()
+            .any(|i| i.label == "Audio: no output device"));
+    }
+
+    #[test]
+    fn build_from_snapshot_uses_audio_status() {
+        let snap = StatusSnapshot {
+            audio: AudioStatus::NoDevice,
+            tap: TapState::Ok,
+            permission: Permission::Granted,
+        };
+        let model = MenuModel::build_from_snapshot(Settings::default(), snap);
+        assert!(model
+            .items
+            .iter()
+            .any(|i| i.label == "Audio: no output device"));
     }
 
     #[test]
