@@ -27,13 +27,6 @@ An unrecognized command SHALL write the usage line to standard error and exit wi
 - **WHEN** the user runs `kokeyboard bogus`
 - **THEN** standard error contains the usage line, standard output is empty, and the exit code is 2
 
-### Requirement: Unavailable subcommand fails cleanly
-A known subcommand that is not yet implemented SHALL write one error line naming the subcommand to standard error and exit with code 2. It MUST NOT panic and MUST NOT write to standard output.
-
-#### Scenario: Stubbed subcommand
-- **WHEN** the user runs `kokeyboard plist`
-- **THEN** standard error names `plist` and says it is not implemented yet, standard output is empty, and the exit code is 2
-
 ### Requirement: No arguments maps to the default run mode
 Running `kokeyboard` with no arguments SHALL behave the same as `kokeyboard run`.
 
@@ -86,3 +79,28 @@ Running `kokeyboard` with no arguments SHALL behave the same as `kokeyboard run`
 #### Scenario: Missing subcommand
 - **WHEN** the user runs `kokeyboard settings`
 - **THEN** standard error has one error line, standard output is empty, and the exit code is 2
+
+### Requirement: plist prints the LaunchAgent plist
+`kokeyboard plist` SHALL print the LaunchAgent plist for the resolved home to
+standard output and exit with code 0.
+
+#### Scenario: plist with no options uses $HOME
+- **WHEN** the user runs `kokeyboard plist` with no `--home`
+- **THEN** standard output equals `render_plist($HOME)` and the exit code is 0
+
+### Requirement: plist honors --home
+`kokeyboard plist --home <path>` SHALL print `render_plist(<path>)` to standard
+output and exit with code 0.
+
+#### Scenario: plist with --home
+- **WHEN** the user runs `kokeyboard plist --home /tmp/x`
+- **THEN** standard output equals `render_plist("/tmp/x")` and the exit code is 0
+
+### Requirement: plist rejects a missing --home value
+`kokeyboard plist --home` with no following value SHALL write one error line to
+standard error and exit with code 2.
+
+#### Scenario: Missing home value
+- **WHEN** the user runs `kokeyboard plist --home`
+- **THEN** standard error has one error line, standard output is empty, and the
+  exit code is 2

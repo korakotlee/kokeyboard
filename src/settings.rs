@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::install;
+
 use serde::{Deserialize, Serialize};
 
 /// Default volume used when no value is present.
@@ -157,11 +159,7 @@ pub fn default_settings_path() -> PathBuf {
         }
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
-        .join("Library")
-        .join("Application Support")
-        .join("KoKeyboard")
-        .join("settings.json")
+    install::settings_path(home)
 }
 
 #[cfg(test)]
@@ -325,6 +323,17 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn settings_path_matches_install_helper() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("KOKEYBOARD_SETTINGS_PATH");
+        let home = "/tmp/kokeyboard-install-helper-home";
+        std::env::set_var("HOME", home);
+        assert_eq!(default_settings_path(), crate::install::settings_path(home));
+        assert_eq!(settings_path(), crate::install::settings_path(home));
+        std::env::remove_var("HOME");
+    }
+
     fn store_default_loads() {
         let _lock = ENV_LOCK.lock().unwrap();
         std::env::set_var("KOKEYBOARD_SETTINGS_PATH", "/tmp/kokeyboard-default-test.json");

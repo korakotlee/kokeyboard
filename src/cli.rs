@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::audio::{write_sample_dir, AudioEngine};
 use crate::filter::{should_play, KeyEvent, Modifiers};
 use crate::input_source::{current_input_source_id, map_input_source_id, sound_for_source, SoundSet};
+use crate::install;
 use crate::settings::{default_settings_path, Settings};
 
 /// Version printed by `--version`.
@@ -555,6 +556,40 @@ fn run_settings(args: &[String]) -> Outcome {
     }
 }
 
+/// `plist [--home <path>]`: print the LaunchAgent plist.
+fn run_plist(args: &[String]) -> Outcome {
+    let mut home: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--home" => {
+                let value = match args.get(i + 1) {
+                    Some(v) => v.clone(),
+                    None => {
+                        return Outcome::error(
+                            "kokeyboard: plist: --home needs a value\n".to_string(),
+                        )
+                    }
+                };
+                home = Some(value);
+                i += 2;
+            }
+            other if other.starts_with('-') => {
+                return Outcome::error(format!("kokeyboard: plist: unknown option '{other}'\n"));
+            }
+            other => {
+                return Outcome::error(format!(
+                    "kokeyboard: plist: unexpected argument '{other}'\n"
+                ));
+            }
+        }
+    }
+    let home = home.unwrap_or_else(|| {
+        std::env::var("HOME").unwrap_or_else(|_| ".".to_string())
+    });
+    Outcome::ok(install::render_plist(&home))
+}
+
 /// Run the CLI with the given arguments (without the program name).
 pub fn run(args: &[String]) -> Outcome {
     let Some(first) = args.first() else {
@@ -574,6 +609,7 @@ pub fn run(args: &[String]) -> Outcome {
         "play" => run_play(&args[1..]),
         "gen-samples" => run_gen_samples(&args[1..]),
         "settings" => run_settings(&args[1..]),
+        "plist" => run_plist(&args[1..]),
         "run" => {
             let code = crate::menubar::run_app();
             Outcome {
@@ -684,15 +720,6 @@ mod tests {
         assert_eq!(out.code, 2);
         assert_eq!(out.stdout, "");
         assert!(out.stderr.contains("usage: kokeyboard"));
-    }
-
-    #[test]
-    fn stubbed_subcommand_is_not_implemented() {
-        let out = run(&args(&["plist"]));
-        assert_eq!(out.code, 2);
-        assert_eq!(out.stdout, "");
-        assert!(out.stderr.contains("plist"));
-        assert!(out.stderr.contains("not implemented yet"));
     }
 
     #[test]
@@ -1132,5 +1159,29 @@ mod tests {
             "line 2 was {:?}",
             lines[1]
         );
+    }
+
+    #[test]
+    fn plist_with_home_prints_rendered() {
+        let out = run(&args(&["plist", "--home", "/tmp/x"]));
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stderr, "");
+        assert_eq!(out.stdout, crate::install::render_plist("/tmp/x"));
+    }
+
+    #[test]
+    fn plist_missing_home_value_is_usage_error() {
+        let out = run(&args(&["plist", "--home"]));
+        assert_eq!(out.code, 2);
+        assert_eq!(out.stdout, "");
+        assert!(out.stderr.contains("--home"));
+    }
+
+    #[test]
+    fn plist_no_home_exits_zero() {
+        let out = run(&args(&["plist"]));
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stderr, "");
+        assert!(!out.stdout.is_empty());
     }
 }
