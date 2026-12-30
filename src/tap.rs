@@ -14,6 +14,7 @@ use core_graphics::event::{
 use crate::audio::AudioEngine;
 use crate::filter::{Decision, KeyEvent, SilentReason, should_play};
 use crate::input_source::{current_input_source_id, sound_for_source, SoundSet};
+use crate::settings::{default_settings_path, Settings};
 
 /// Permission state of the tap.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -460,12 +461,15 @@ pub fn run_watch(engine: AudioEngine, out: Box<dyn std::io::Write + Send>) -> i3
         m.grant();
     }
 
+    let settings = Settings::load(&default_settings_path());
     let source_id = current_input_source_id();
     let sound = sound_for_source(source_id.as_deref());
     let _ = tx.send(format!(
-        "kokeyboard watch — permission: granted | input source: {} -> {} | sound: on | volume: 0.50",
+        "kokeyboard watch — permission: granted | input source: {} -> {} | sound: {} | volume: {:.2}",
         source_id.as_deref().unwrap_or("(unknown)"),
-        sound.label()
+        sound.label(),
+        if settings.muted { "off" } else { "on" },
+        settings.volume
     ));
 
     // SIGINT setup.

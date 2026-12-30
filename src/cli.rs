@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::audio::{write_sample_dir, AudioEngine};
 use crate::filter::{should_play, KeyEvent, Modifiers};
 use crate::input_source::{current_input_source_id, map_input_source_id, sound_for_source, SoundSet};
+use crate::settings::{default_settings_path, Settings};
 
 /// Version printed by `--version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -443,6 +444,117 @@ fn run_gen_samples(args: &[String]) -> Outcome {
     Outcome::ok(stdout)
 }
 
+/// `settings show`: print the path and current values.
+fn run_settings_show() -> Outcome {
+    let path = default_settings_path();
+    let settings = Settings::load(&path);
+    let mut stdout = String::new();
+    stdout.push_str(&format!("path: {}\n", path.display()));
+    stdout.push_str(&format!("muted: {}  volume: {:.2}\n", settings.muted, settings.volume));
+    Outcome::ok(stdout)
+}
+
+/// `settings set [options]`: save and print new values.
+fn run_settings_set(args: &[String]) -> Outcome {
+    let mut muted: Option<bool> = None;
+    let mut volume: Option<f32> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--muted" => {
+                let raw = match args.get(i + 1) {
+                    Some(v) => v.clone(),
+                    None => {
+                        return Outcome::error(format!(
+                            "kokeyboard: settings: --muted needs a value\n"
+                        ))
+                    }
+                };
+                match raw.as_str() {
+                    "true" => muted = Some(true),
+                    "false" => muted = Some(false),
+                    _ => {
+                        return Outcome::error(format!(
+                            "kokeyboard: settings: invalid muted value '{raw}'\n"
+                        ))
+                    }
+                }
+                i += 2;
+            }
+            "--volume" => {
+                let raw = match args.get(i + 1) {
+                    Some(v) => v.clone(),
+                    None => {
+                        return Outcome::error(format!(
+                            "kokeyboard: settings: --volume needs a value\n"
+                        ))
+                    }
+                };
+                let parsed: f32 = match raw.parse() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return Outcome::error(format!(
+                            "kokeyboard: settings: invalid volume '{raw}'\n"
+                        ))
+                    }
+                };
+                if !(0.0..=1.0).contains(&parsed) {
+                    return Outcome::error(format!(
+                        "kokeyboard: settings: volume '{raw}' is out of range 0.0 to 1.0\n"
+                    ));
+                }
+                volume = Some(parsed);
+                i += 2;
+            }
+            other if other.starts_with('-') => {
+                return Outcome::error(format!(
+                    "kokeyboard: settings: unknown option '{other}'\n"
+                ))
+            }
+            other => {
+                return Outcome::error(format!(
+                    "kokeyboard: settings: unexpected argument '{other}'\n"
+                ))
+            }
+        }
+    }
+    let path = default_settings_path();
+    let mut settings = Settings::load(&path);
+    if let Some(m) = muted {
+        settings.muted = m;
+    }
+    if let Some(v) = volume {
+        settings.volume = v;
+    }
+    if let Err(e) = settings.save(&path) {
+        return Outcome {
+            code: EXIT_FAILURE,
+            stdout: String::new(),
+            stderr: format!("kokeyboard: settings: {e}\n"),
+        };
+    }
+    Outcome::ok(format!("muted: {}  volume: {:.2}\n", settings.muted, settings.volume))
+}
+
+fn run_settings(args: &[String]) -> Outcome {
+    let Some(sub) = args.first() else {
+        return Outcome::error("kokeyboard: settings: missing subcommand (show or set)\n".to_string());
+    };
+    match sub.as_str() {
+        "show" => {
+            if args.len() > 2 {
+                return Outcome::error(format!(
+                    "kokeyboard: settings: unexpected argument '{}'\n",
+                    args[2]
+                ));
+            }
+            run_settings_show()
+        }
+        "set" => run_settings_set(&args[1..]),
+        other => Outcome::error(format!("kokeyboard: settings: unknown subcommand '{other}'\n")),
+    }
+}
+
 /// Run the CLI with the given arguments (without the program name).
 pub fn run(args: &[String]) -> Outcome {
     let Some(first) = args.first() else {
@@ -456,8 +568,10 @@ pub fn run(args: &[String]) -> Outcome {
         "map" => run_map(&args[1..]),
         "play" => run_play(&args[1..]),
         "gen-samples" => run_gen_samples(&args[1..]),
+        "settings" => run_settings(&args[1..]),
         "watch" => {
-            let engine = match AudioEngine::start(0.5, false) {
+            let settings = Settings::load(&default_settings_path());
+            let engine = match AudioEngine::start(settings.volume, settings.muted) {
                 Ok(engine) => engine,
                 Err(error) => {
                     return Outcome {
@@ -487,6 +601,25 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_env_path<F: FnOnce()>(f: F) {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "kokeyboard-cli-settings-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::env::set_var("KOKEYBOARD_SETTINGS_PATH", &path);
+        let _ = std::fs::remove_file(&path);
+        f();
+        std::env::remove_var("KOKEYBOARD_SETTINGS_PATH");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -937,6 +1070,45 @@ mod tests {
         assert!(out.stderr.starts_with("kokeyboard: gen-samples: "));
         assert_eq!(out.stderr.lines().count(), 1);
         let _ = std::fs::remove_file(&base);
+    }
+
+    #[test]
+    fn settings_show_prints_path_and_defaults() {
+        with_env_path(|| {
+            let out = run(&args(&["settings", "show"]));
+            assert_eq!(out.code, 0);
+            assert_eq!(out.stderr, "");
+            assert!(out.stdout.contains("path: "));
+            assert!(out.stdout.contains("muted: false  volume: 0.50"));
+        });
+    }
+
+    #[test]
+    fn settings_set_volume_updates_and_prints() {
+        with_env_path(|| {
+            let out = run(&args(&["settings", "set", "--volume", "0.8", "--muted", "false"]));
+            assert_eq!(out.code, 0);
+            assert_eq!(out.stdout, "muted: false  volume: 0.80\n");
+            let out = run(&args(&["settings", "show"]));
+            assert!(out.stdout.contains("muted: false  volume: 0.80"));
+        });
+    }
+
+    #[test]
+    fn settings_set_rejects_out_of_range_volume() {
+        with_env_path(|| {
+            let out = run(&args(&["settings", "set", "--volume", "9"]));
+            assert_eq!(out.code, 2);
+            assert_eq!(out.stdout, "");
+            assert!(out.stderr.contains("9"));
+        });
+    }
+
+    #[test]
+    fn settings_missing_subcommand_is_usage_error() {
+        let out = run(&args(&["settings"]));
+        assert_eq!(out.code, 2);
+        assert_eq!(out.stdout, "");
     }
 
     #[test]
