@@ -558,7 +558,12 @@ fn run_settings(args: &[String]) -> Outcome {
 /// Run the CLI with the given arguments (without the program name).
 pub fn run(args: &[String]) -> Outcome {
     let Some(first) = args.first() else {
-        return not_implemented("run");
+        let code = crate::menubar::run_app();
+        return Outcome {
+            code,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
     };
     match first.as_str() {
         "--version" | "-V" => Outcome::ok(version_text()),
@@ -569,6 +574,14 @@ pub fn run(args: &[String]) -> Outcome {
         "play" => run_play(&args[1..]),
         "gen-samples" => run_gen_samples(&args[1..]),
         "settings" => run_settings(&args[1..]),
+        "run" => {
+            let code = crate::menubar::run_app();
+            Outcome {
+                code,
+                stdout: String::new(),
+                stderr: String::new(),
+            }
+        }
         "watch" => {
             let settings = Settings::load(&default_settings_path());
             let engine = match AudioEngine::start(settings.volume, settings.muted) {
@@ -675,10 +688,10 @@ mod tests {
 
     #[test]
     fn stubbed_subcommand_is_not_implemented() {
-        let out = run(&args(&["run"]));
+        let out = run(&args(&["plist"]));
         assert_eq!(out.code, 2);
         assert_eq!(out.stdout, "");
-        assert!(out.stderr.contains("run"));
+        assert!(out.stderr.contains("plist"));
         assert!(out.stderr.contains("not implemented yet"));
     }
 
@@ -773,15 +786,6 @@ mod tests {
         assert_eq!(line, "start 1: active: 1  started: 1  dropped: 0");
     }
 
-    #[test]
-    fn no_arguments_behaves_like_run() {
-        assert_eq!(run(&args(&[])), run(&args(&["run"])));
-        let out = run(&args(&[]));
-        assert_eq!(out.code, 2);
-        assert_eq!(out.stdout, "");
-        assert!(out.stderr.contains("run"));
-        assert!(out.stderr.contains("not implemented yet"));
-    }
 
     /// Split a rendered line into its three columns (widths 25 and 17).
     fn columns(line: &str) -> (String, String, String) {

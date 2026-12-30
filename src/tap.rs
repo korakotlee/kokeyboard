@@ -415,6 +415,14 @@ struct Ctx {
 }
 
 pub fn run_watch(engine: AudioEngine, out: Box<dyn std::io::Write + Send>) -> i32 {
+    let engine = Arc::new(engine);
+    let machine = Arc::new(Mutex::new(TapMachine::new(!unsafe {
+        CGPreflightListenEventAccess()
+    })));
+    run_tap(engine, machine, out)
+}
+
+pub fn run_tap(engine: Arc<AudioEngine>, machine: Arc<Mutex<TapMachine>>, out: Box<dyn std::io::Write + Send>) -> i32 {
     let (tx, rx) = mpsc::channel::<String>();
     let printer = std::thread::spawn(move || {
         let mut out = out;
@@ -423,9 +431,6 @@ pub fn run_watch(engine: AudioEngine, out: Box<dyn std::io::Write + Send>) -> i3
             let _ = out.flush();
         }
     });
-
-    let engine = Arc::new(engine);
-    let machine = Arc::new(Mutex::new(TapMachine::new(!unsafe { CGPreflightListenEventAccess() })));
 
     // Permission flow.
     {
