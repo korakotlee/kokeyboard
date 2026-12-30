@@ -13,3 +13,5 @@ path = "src/main.rs"
 
 [dependencies]
 core-foundation = "0.10"
+cpal = "0.18"
+hound = "3.5"

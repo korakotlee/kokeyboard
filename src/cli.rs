@@ -1,23 +1,30 @@
 //! Command line entry. See `openspec/changes/project-scaffold-and-tdd-harness`
 //! capability `cli-interface`.
 
+use std::path::Path;
+use std::time::Duration;
+
+use crate::audio::{write_sample_dir, AudioEngine};
 use crate::filter::{should_play, KeyEvent, Modifiers};
-use crate::input_source::{current_input_source_id, map_input_source_id, sound_for_source};
+use crate::input_source::{current_input_source_id, map_input_source_id, sound_for_source, SoundSet};
 
 /// Version printed by `--version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// One-line usage text.
-pub const USAGE: &str =
-    "usage: kokeyboard <run|watch|play|current|map|explain-filter|settings|plist> [options]";
+pub const USAGE: &str = "usage: kokeyboard <run|watch|play|current|map|explain-filter|settings|plist|gen-samples> [options]";
 
 /// Exit code for success.
 pub const EXIT_OK: i32 = 0;
+/// Exit code for write failures.
+pub const EXIT_FAILURE: i32 = 1;
 /// Exit code for usage errors and unavailable commands.
 pub const EXIT_USAGE: i32 = 2;
+/// Exit code when the audio output cannot be opened.
+pub const EXIT_UNAVAILABLE: i32 = 3;
 
 /// Subcommands and their help text.
-const SUBCOMMANDS: [(&str, &str); 8] = [
+const SUBCOMMANDS: [(&str, &str); 9] = [
     ("run", "run the menu bar app (default)"),
     ("watch", "show key events, filter result, and sound in the terminal"),
     ("play", "play one sound once"),
@@ -26,6 +33,7 @@ const SUBCOMMANDS: [(&str, &str); 8] = [
     ("explain-filter", "print the key filter decision table"),
     ("settings", "show or change mute and volume"),
     ("plist", "print the LaunchAgent plist"),
+    ("gen-samples", "write the sample WAV files to a directory"),
 ];
 
 /// Result of one command line call: exit code plus what to print where.
@@ -250,6 +258,191 @@ fn run_map(args: &[String]) -> Outcome {
     Outcome::ok(format!("{id} -> {}\n", map_input_source_id(id).label()))
 }
 
+/// Parsed options for `play`.
+struct PlayOptions {
+    sound: SoundSet,
+    volume: f32,
+    repeat: usize,
+    interval_ms: u64,
+    stats: bool,
+}
+
+fn parse_sound(name: &str) -> Option<SoundSet> {
+    match name {
+        "english" => Some(SoundSet::English),
+        "thai" => Some(SoundSet::Thai),
+        "neutral" => Some(SoundSet::Neutral),
+        _ => None,
+    }
+}
+
+/// Parse `play` arguments. Validation happens before any audio is opened.
+fn parse_play(args: &[String]) -> Result<PlayOptions, String> {
+    let Some(first) = args.first() else {
+        return Err("missing sound name (english, thai, neutral)".to_string());
+    };
+    let Some(sound) = parse_sound(first) else {
+        return Err(format!("unknown sound '{first}'"));
+    };
+    let mut options = PlayOptions {
+        sound,
+        volume: 0.5,
+        repeat: 1,
+        interval_ms: 0,
+        stats: false,
+    };
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let value = || {
+            args.get(i + 1)
+                .cloned()
+                .ok_or_else(|| format!("{arg} needs a value"))
+        };
+        match arg {
+            "--volume" => {
+                let raw = value()?;
+                let parsed: f32 = raw
+                    .parse()
+                    .map_err(|_| format!("invalid volume '{raw}'"))?;
+                if !(0.0..=1.0).contains(&parsed) {
+                    return Err(format!("volume '{raw}' is out of range 0.0 to 1.0"));
+                }
+                options.volume = parsed;
+                i += 2;
+            }
+            "--repeat" => {
+                let raw = value()?;
+                let parsed: usize = raw
+                    .parse()
+                    .map_err(|_| format!("invalid repeat '{raw}'"))?;
+                if parsed < 1 {
+                    return Err(format!("--repeat must be at least 1, got '{raw}'"));
+                }
+                options.repeat = parsed;
+                i += 2;
+            }
+            "--interval-ms" => {
+                let raw = value()?;
+                let parsed: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("invalid interval '{raw}'"))?;
+                options.interval_ms = parsed;
+                i += 2;
+            }
+            "--stats" => {
+                options.stats = true;
+                i += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option '{other}'"));
+            }
+            other => return Err(format!("unexpected argument '{other}'")),
+        }
+    }
+    Ok(options)
+}
+
+/// The one-line summary printed at the end of `play`.
+fn summary_line(
+    sound: SoundSet,
+    duration_ms: u32,
+    device: &str,
+    rate: u32,
+    started: u64,
+    dropped: u64,
+) -> String {
+    format!(
+        "sound: {}  duration: {duration_ms} ms  device: \"{device}\"  {rate} Hz  voices started: {started}  voices dropped: {dropped}",
+        sound.label()
+    )
+}
+
+/// One `--stats` progress line, printed after start `index` (0-based).
+fn progress_line(index: usize, active: u64, started: u64, dropped: u64) -> String {
+    format!(
+        "start {}: active: {active}  started: {started}  dropped: {dropped}",
+        index + 1
+    )
+}
+
+/// `play <sound> [options]`: play one sample and print a summary line.
+fn run_play(args: &[String]) -> Outcome {
+    let options = match parse_play(args) {
+        Ok(options) => options,
+        Err(message) => return Outcome::error(format!("kokeyboard: play: {message}\n")),
+    };
+    let engine = match AudioEngine::start(options.volume, false) {
+        Ok(engine) => engine,
+        Err(error) => {
+            return Outcome {
+                code: EXIT_UNAVAILABLE,
+                stdout: String::new(),
+                stderr: format!("kokeyboard: play: audio output unavailable: {error}\n"),
+            };
+        }
+    };
+    let mut stdout = String::new();
+    for index in 0..options.repeat {
+        engine.play(options.sound);
+        if options.interval_ms > 0 {
+            std::thread::sleep(Duration::from_millis(options.interval_ms));
+        }
+        if options.stats {
+            std::thread::sleep(Duration::from_millis(2));
+            stdout.push_str(&progress_line(
+                index,
+                engine.active(),
+                engine.started(),
+                engine.dropped(),
+            ));
+            stdout.push('\n');
+        }
+    }
+    let duration_ms = engine.duration_ms(options.sound);
+    std::thread::sleep(Duration::from_millis(duration_ms as u64 + 250));
+    stdout.push_str(&summary_line(
+        options.sound,
+        duration_ms,
+        engine.device_name(),
+        engine.sample_rate(),
+        engine.started(),
+        engine.dropped(),
+    ));
+    stdout.push('\n');
+    Outcome::ok(stdout)
+}
+
+/// `gen-samples <dir>`: write the three sample WAV files to a directory.
+fn run_gen_samples(args: &[String]) -> Outcome {
+    let Some(dir) = args.first() else {
+        return Outcome::error("kokeyboard: gen-samples: missing directory\n".to_string());
+    };
+    if let Some(extra) = args.get(1) {
+        return Outcome::error(format!(
+            "kokeyboard: gen-samples: unexpected argument '{extra}'\n"
+        ));
+    }
+    if dir.starts_with('-') {
+        return Outcome::error(format!("kokeyboard: gen-samples: unknown option '{dir}'\n"));
+    }
+    let dir_path = Path::new(dir);
+    let mut stdout = String::new();
+    for sound in [SoundSet::English, SoundSet::Thai, SoundSet::Neutral] {
+        match write_sample_dir(dir_path, sound) {
+            Ok(path) => stdout.push_str(&format!("wrote {}\n", path.display())),
+            Err(message) => {
+                return Outcome {
+                    code: EXIT_FAILURE,
+                    stdout: String::new(),
+                    stderr: format!("kokeyboard: gen-samples: {message}\n"),
+                };
+            }
+        }
+    }
+    Outcome::ok(stdout)
+}
+
 /// Run the CLI with the given arguments (without the program name).
 pub fn run(args: &[String]) -> Outcome {
     let Some(first) = args.first() else {
@@ -261,6 +454,8 @@ pub fn run(args: &[String]) -> Outcome {
         "explain-filter" => run_explain_filter(&args[1..]),
         "current" => run_current(),
         "map" => run_map(&args[1..]),
+        "play" => run_play(&args[1..]),
+        "gen-samples" => run_gen_samples(&args[1..]),
         command if is_subcommand(command) => not_implemented(command),
         other => Outcome::error(format!(
             "kokeyboard: unknown command '{other}'\n{USAGE}\n"
@@ -306,6 +501,7 @@ mod tests {
             "explain-filter",
             "settings",
             "plist",
+            "gen-samples",
         ] {
             assert!(out.stdout.contains(name), "help is missing {name}");
         }
@@ -328,11 +524,102 @@ mod tests {
 
     #[test]
     fn stubbed_subcommand_is_not_implemented() {
-        let out = run(&args(&["play"]));
+        let out = run(&args(&["watch"]));
         assert_eq!(out.code, 2);
         assert_eq!(out.stdout, "");
-        assert!(out.stderr.contains("play"));
+        assert!(out.stderr.contains("watch"));
         assert!(out.stderr.contains("not implemented yet"));
+    }
+
+    #[test]
+    fn help_lists_gen_samples() {
+        let out = run(&args(&["--help"]));
+        assert_eq!(out.code, 0);
+        assert!(out.stdout.contains("gen-samples"));
+    }
+
+    #[test]
+    fn play_missing_sound_is_a_usage_error() {
+        let out = run(&args(&["play"]));
+        assert_usage_error(&out, "missing sound name");
+    }
+
+    #[test]
+    fn play_unknown_sound_is_a_usage_error() {
+        let out = run(&args(&["play", "klingon"]));
+        assert_usage_error(&out, "klingon");
+    }
+
+    #[test]
+    fn play_volume_out_of_range_is_a_usage_error() {
+        let out = run(&args(&["play", "english", "--volume", "1.5"]));
+        assert_usage_error(&out, "1.5");
+    }
+
+    #[test]
+    fn play_volume_not_a_number_is_a_usage_error() {
+        let out = run(&args(&["play", "english", "--volume", "abc"]));
+        assert_usage_error(&out, "abc");
+    }
+
+    #[test]
+    fn play_repeat_zero_is_a_usage_error() {
+        let out = run(&args(&["play", "english", "--repeat", "0"]));
+        assert_usage_error(&out, "--repeat");
+    }
+
+    #[test]
+    fn play_repeat_not_a_number_is_a_usage_error() {
+        let out = run(&args(&["play", "english", "--repeat", "x"]));
+        assert_usage_error(&out, "x");
+    }
+
+    #[test]
+    fn play_interval_negative_is_a_usage_error() {
+        let out = run(&args(&["play", "english", "--interval-ms", "-1"]));
+        assert_usage_error(&out, "-1");
+    }
+
+    #[test]
+    fn play_interval_not_a_number_is_a_usage_error() {
+        let out = run(&args(&["play", "english", "--interval-ms", "x"]));
+        assert_usage_error(&out, "x");
+    }
+
+    #[test]
+    fn play_unknown_option_is_a_usage_error() {
+        let out = run(&args(&["play", "english", "--bogus"]));
+        assert_usage_error(&out, "--bogus");
+    }
+
+    #[test]
+    fn play_option_missing_value_is_a_usage_error() {
+        for option in ["--volume", "--repeat", "--interval-ms"] {
+            let out = run(&args(&["play", "english", option]));
+            assert_usage_error(&out, option);
+        }
+    }
+
+    #[test]
+    fn play_summary_line_format() {
+        let line = summary_line(
+            SoundSet::English,
+            70,
+            "MacBook Pro Speakers",
+            48000,
+            1,
+            0,
+        );
+        assert_eq!(
+            line,
+            "sound: english  duration: 70 ms  device: \"MacBook Pro Speakers\"  48000 Hz  voices started: 1  voices dropped: 0"
+        );
+    }
+
+    #[test]
+    fn play_progress_line_format() {
+        let line = progress_line(0, 1, 1, 0);
+        assert_eq!(line, "start 1: active: 1  started: 1  dropped: 0");
     }
 
     #[test]
@@ -561,6 +848,77 @@ mod tests {
             current_text(Some("com.apple.keylayout.Thai")),
             "input source: com.apple.keylayout.Thai\nsound: thai\n"
         );
+    }
+
+    #[test]
+    fn gen_samples_missing_directory_is_a_usage_error() {
+        let out = run(&args(&["gen-samples"]));
+        assert_usage_error(&out, "missing directory");
+    }
+
+    #[test]
+    fn gen_samples_extra_argument_is_a_usage_error() {
+        let out = run(&args(&["gen-samples", "a", "b"]));
+        assert_usage_error(&out, "b");
+    }
+
+    #[test]
+    fn gen_samples_option_like_argument_is_a_usage_error() {
+        let out = run(&args(&["gen-samples", "--x"]));
+        assert_usage_error(&out, "--x");
+    }
+
+    #[test]
+    fn gen_samples_writes_three_files_and_prints_paths() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "kokeyboard-cli-{}-{nanos}",
+            std::process::id()
+        ));
+        let dir_str = dir.to_string_lossy().to_string();
+        let out = run(&args(&["gen-samples", &dir_str]));
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stderr, "");
+        let lines: Vec<&str> = out.stdout.lines().collect();
+        assert_eq!(lines.len(), 3, "stdout was {:?}", out.stdout);
+        for sound in ["english", "thai", "neutral"] {
+            let path = dir.join(format!("{sound}.wav"));
+            assert!(path.exists(), "{} missing", path.display());
+            assert!(
+                out.stdout.contains(&path.display().to_string()),
+                "stdout {:?} should name {}",
+                out.stdout,
+                path.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gen_samples_write_error_exits_one() {
+        // A path under a regular file cannot be created.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "kokeyboard-cli-file-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::write(&base, b"not a directory").unwrap();
+        let target = base.join("sub");
+        let out = run(&args(&[
+            "gen-samples",
+            &target.to_string_lossy().to_string(),
+        ]));
+        assert_eq!(out.code, 1);
+        assert_eq!(out.stdout, "");
+        assert!(out.stderr.starts_with("kokeyboard: gen-samples: "));
+        assert_eq!(out.stderr.lines().count(), 1);
+        let _ = std::fs::remove_file(&base);
     }
 
     #[test]

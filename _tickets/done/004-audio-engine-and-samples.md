@@ -1,7 +1,7 @@
 **Type:** [x] Feature Request  |  [ ] Bug / Defect  |  [ ] UI / UX  |  [ ] Backend / Performance  |  [ ] External Integration
 **Phase:** [ ] 1. Foundation & Tooling  |  [ ] 2. Domain Modeling & Core Architecture  |  [x] 3. Vertical Slice / Tracer Bullet  |  [ ] 4. MVP Feature Buildout  |  [ ] 5. Operational Readiness & Polish  |  [ ] 6. Hardening & Launch
 
-**Status:** Open
+**Status:** Done
 **Depends on:** 001, 003
 **Design reference:** `docs/kokeyboard-design.md` §3.4 (Q4, Q9), §8
 
